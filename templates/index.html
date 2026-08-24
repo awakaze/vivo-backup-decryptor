@@ -3,35 +3,53 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>vivo Backup Decryptor</title>
+    <title>vivo Backup Decryptor (本地极速版)</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+        /* 针对新的路径选择框稍微补充一点样式，确保和原版风格协调 */
+        .path-input-group {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .path-input-group input {
+            flex-grow: 1;
+            padding: 12px;
+            border: 2px solid #e2e8f0;
+            border-radius: 8px;
+            font-size: 16px;
+            background-color: #f8fafc;
+            color: #333;
+        }
+        .path-input-group input:read-only {
+            cursor: pointer;
+        }
+        .path-input-group button {
+            white-space: nowrap;
+        }
+    </style>
 </head>
 <body>
     <div class="container">
         <header class="hero">
             <div class="hero-content">
                 <h1>🔓 vivo Backup Decryptor</h1>
-                <p class="subtitle">Decrypt your vivo/iQOO PhoneClone backup files</p>
+                <p class="subtitle">Decrypt your vivo/iQOO Backup Files (Local GUI Version)</p>
             </div>
         </header>
 
         <main class="main-content">
-            <!-- Upload Section -->
+            <!-- Upload Section -> 修改为 Local Path Section -->
             <section class="upload-section" id="uploadSection">
                 <div class="upload-card">
-                    <div class="upload-icon">📁</div>
-                    <h2>Upload Backup Folder</h2>
-                    <p>Drag and drop your backup folder here, or click to browse</p>
+                    <div class="upload-icon">📂</div>
+                    <h2>选择本地备份文件夹</h2>
+                    <p style="margin-bottom: 20px; color: #64748b;">请选择包含 <code>db/</code> 或 <code>metadata</code> 的备份主目录。程序将在该目录下直接解密生成文件。</p>
 
-                    <div class="drop-zone" id="dropZone">
-                        <input type="file" id="fileInput" webkitdirectory directory multiple style="display: none;">
-                        <div class="drop-zone-content">
-                            <svg class="upload-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
-                            </svg>
-                            <p class="drop-text">Drop backup folder here</p>
-                            <button class="btn btn-primary" id="browseBtn">Browse Files</button>
-                        </div>
+                    <!-- 新增的路径选择区域 -->
+                    <div class="path-input-group">
+                        <input type="text" id="backupPath" name="path" placeholder="点击右侧按钮选择备份文件夹路径..." readonly>
+                        <button class="btn btn-primary" type="button" id="btnSelectFolder">浏览文件夹</button>
                     </div>
 
                     <div class="options">
@@ -51,12 +69,9 @@
                         <p class="option-hint" id="passwordHint">办公套件（AES-GCM）备份需要填写创建备份时设置的密码；互传（XOR）无需密码。</p>
                     </div>
 
-                    <div class="file-info" id="fileInfo" style="display: none;">
-                        <div class="info-row">
-                            <span class="info-label">Selected:</span>
-                            <span class="info-value" id="fileCount">0 files</span>
-                        </div>
-                        <button class="btn btn-success" id="decryptBtn">Start Decryption</button>
+                    <!-- 开始解密按钮 -->
+                    <div style="margin-top: 30px; text-align: center;">
+                        <button class="btn btn-success btn-lg" id="decryptBtn" style="width: 100%; max-width: 300px;">开始本地极速解密</button>
                     </div>
                 </div>
             </section>
@@ -64,11 +79,11 @@
             <!-- Progress Section -->
             <section class="progress-section" id="progressSection" style="display: none;">
                 <div class="progress-card">
-                    <h3>Decrypting Files...</h3>
+                    <h3>正在本地解密文件...</h3>
                     <div class="progress-bar">
                         <div class="progress-fill" id="progressFill"></div>
                     </div>
-                    <p class="progress-text" id="progressText">Initializing...</p>
+                    <p class="progress-text" id="progressText">准备就绪...</p>
                 </div>
             </section>
 
@@ -76,21 +91,22 @@
             <section class="results-section" id="resultsSection" style="display: none;">
                 <div class="results-card">
                     <div class="results-header">
-                        <h2>✅ Decryption Complete</h2>
+                        <h2>✅ 解密完成</h2>
+                        <p style="color: #10b981; font-weight: bold; margin-top: 10px;">文件已成功保存在本地硬盘中</p>
                     </div>
 
                     <div class="stats-grid">
                         <div class="stat-card">
                             <div class="stat-value" id="statSuccess">0</div>
-                            <div class="stat-label">Success</div>
+                            <div class="stat-label">成功</div>
                         </div>
                         <div class="stat-card">
                             <div class="stat-value" id="statFailed">0</div>
-                            <div class="stat-label">Failed</div>
+                            <div class="stat-label">失败</div>
                         </div>
                         <div class="stat-card">
                             <div class="stat-value" id="statTotal">0</div>
-                            <div class="stat-label">Total</div>
+                            <div class="stat-label">总计</div>
                         </div>
                     </div>
 
@@ -98,14 +114,9 @@
 
                     <div class="file-list" id="fileList"></div>
 
-                    <div class="actions">
-                        <button class="btn btn-success btn-lg" id="downloadBtn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" width="20" height="20">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
-                            </svg>
-                            Download Decrypted Files
-                        </button>
-                        <button class="btn btn-secondary" id="resetBtn">Decrypt Another Backup</button>
+                    <div class="actions" style="margin-top: 30px;">
+                        <!-- 注意：下载按钮被移除了，因为文件已经直接输出在本地了 -->
+                        <button class="btn btn-secondary btn-lg" id="resetBtn">解密另一个备份</button>
                     </div>
                 </div>
             </section>
@@ -113,39 +124,37 @@
             <!-- Info Section -->
             <section class="info-section">
                 <div class="info-card">
-                    <h3>ℹ️ How to Use</h3>
+                    <h3>ℹ️ 使用说明 (本地极速版)</h3>
                     <ol class="steps-list">
-                        <li>Locate your vivo/iQOO backup folder on your computer</li>
-                        <li>Drag & drop the folder or click "Browse Files" to select it</li>
-                        <li>Click "Start Decryption" and wait for processing</li>
-                        <li>Download your decrypted files as a ZIP archive</li>
+                        <li>点击“浏览文件夹”，选择你电脑上的 vivo/iQOO 备份文件夹。</li>
+                        <li>如果是“办公套件”创建的备份，请填写你当时设置的密码。</li>
+                        <li>点击“开始解密”，程序将直接在硬盘上高速运转。</li>
+                        <li>解密完成后，去你的原备份文件夹旁边寻找名为 <strong>_已解密</strong> 的文件夹即可！</li>
                     </ol>
                 </div>
 
                 <div class="info-card">
-                    <h3>📱 Supported Devices</h3>
+                    <h3>📱 支持的格式</h3>
                     <ul class="device-list">
-                        <li>vivo (X, S, Y series)</li>
-                        <li>iQOO (Neo, Z series)</li>
-                        <li>OPPO (some models)</li>
-                        <li>Realme (some models)</li>
+                        <li><strong>互传 (PhoneClone)</strong>：旧版无密码备份，采用 XOR 算法。</li>
+                        <li><strong>办公套件 (vivo Suite)</strong>：新版有密码备份，采用高级 AES-256-GCM 加密。</li>
+                        <li>支持自动识别上述两种格式。</li>
                     </ul>
                 </div>
 
                 <div class="info-card">
-                    <h3>🔐 Security & Privacy</h3>
+                    <h3>🔐 安全与隐私</h3>
                     <ul class="security-list">
-                        <li>All processing happens locally on your computer</li>
-                        <li>No data is uploaded to external servers</li>
-                        <li>Files are automatically deleted after download</li>
-                        <li>Open source - audit the code yourself</li>
+                        <li><strong>彻底离线</strong>：无需网络，无需上传，所有计算在您的电脑 CPU 上完成。</li>
+                        <li><strong>极速处理</strong>：绕过浏览器内存限制，数 GB 备份瞬间解密。</li>
+                        <li><strong>开源透明</strong>：基于开源项目重构，代码完全公开可见。</li>
                     </ul>
                 </div>
             </section>
         </main>
 
         <footer class="footer">
-            <p>Made with ❤️ for data recovery | <a href="https://github.com/Martlnez/vivo-backup-decryptor" target="_blank">GitHub</a></p>
+            <p>Made with ❤️ for data recovery | 基于 <a href="https://github.com/Martlnez/vivo-backup-decryptor" target="_blank">vivo-backup-decryptor</a> 修改打包</p>
         </footer>
     </div>
 

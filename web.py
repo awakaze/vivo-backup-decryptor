@@ -1,67 +1,53 @@
 """
-Web interface for vivo Backup Decryptor
-Provides a user-friendly browser-based GUI for decryption.
-Supports BOTH backup formats (auto-detected):
-  - PhoneClone (互传, XOR)        -> decrypt.py
-  - vivo Suite (办公套件, AES-GCM) -> decrypt_suite.py
+Web interface for vivo Backup Decryptor (Local GUI Version)
 """
-
-from flask import Flask, render_template, request, jsonify, send_file
+from flask import Flask, render_template, request, jsonify
 import os
-import json
 import tempfile
-import shutil
-import zipfile
 import traceback
 import sys
+import webbrowser
+from threading import Timer
+
+# 新增：用于调出系统的文件选择窗口
+import tkinter as tk
+from tkinter import filedialog
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import decrypt
 import decrypt_suite
 
-app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024 * 1024  # 2GB max upload
-app.config['UPLOAD_FOLDER'] = tempfile.gettempdir()
-
+if getattr(sys, 'frozen', False):
+    base_dir = sys._MEIPASS
+    template_folder = os.path.join(base_dir, 'templates')
+    static_folder = os.path.join(base_dir, 'static')
+    app = Flask(__name__, template_folder=template_folder, static_folder=static_folder)
+else:
+    app = Flask(__name__)
 
 def detect_format(backup_dir):
-    """Detect backup format from directory structure."""
-    has_db = os.path.isdir(os.path.join(backup_dir, 'db'))
-    has_metadata = os.path.isfile(os.path.join(backup_dir, 'metadata'))
-    has_common = os.path.isdir(os.path.join(backup_dir, 'common'))
-    if has_db:
+    if os.path.isdir(os.path.join(backup_dir, 'db')):
         return 'phoneclone'
-    if has_metadata or has_common:
+    if os.path.isfile(os.path.join(backup_dir, 'metadata')) or os.path.isdir(os.path.join(backup_dir, 'common')):
         return 'suite'
     return None
 
-
-def _zip_dir(output_dir, zip_path):
-    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        for root, _dirs, files in os.walk(output_dir):
-            for file in files:
-                file_path = os.path.join(root, file)
-                arcname = os.path.relpath(file_path, output_dir)
-                zipf.write(file_path, arcname)
-
-
 def _decrypt_phoneclone(backup_dir, output_dir):
-    """Old PhoneClone (XOR) decryption."""
     hash_to_path = decrypt.parse_file_index(os.path.join(backup_dir, 'db'))
     results = []
     success = failed = 0
     for filename in os.listdir(backup_dir):
         filepath = os.path.join(backup_dir, filename)
-        if not os.path.isfile(filepath):
-            continue
-        if len(filename) != 40 or not all(c in '0123456789abcdef' for c in filename):
-            continue
+        if not os.path.isfile(filepath): continue
+        if len(filename) != 40 or not all(c in '0123456789abcdef' for c in filename): continue
+        
         decrypted, ext = decrypt.decrypt_file(filepath)
         if decrypted is None:
             failed += 1
             results.append({'hash': filename, 'status': 'failed', 'size': 0})
             continue
+            
         original_path = hash_to_path.get(filename)
         if original_path:
             original_name = os.path.basename(original_path)
@@ -73,20 +59,16 @@ def _decrypt_phoneclone(backup_dir, output_dir):
             out_path = os.path.join(out_subdir, original_name)
         else:
             out_path = os.path.join(output_dir, filename + ext)
+            
         with open(out_path, 'wb') as f:
             f.write(decrypted)
         success += 1
-        results.append({'hash': filename,
-                        'original_name': original_path or (filename + ext),
-                        'status': 'success', 'size': len(decrypted), 'type': ext})
-    return results, {'success': success, 'failed': failed,
-                     'total': success + failed, 'index_entries': len(hash_to_path)}
-
+        results.append({'hash': filename, 'status': 'success', 'size': len(decrypted), 'type': ext})
+    return results, {'success': success, 'failed': failed, 'total': success + failed, 'index_entries': len(hash_to_path)}
 
 def _decrypt_suite(backup_dir, output_dir, password):
-    """New vivo Suite (AES-GCM) decryption."""
     if not password:
-        raise ValueError('办公套件备份需要密码（创建备份时设置的密码）')
+        raise ValueError('办公套件备份需要密码')
     metadata = decrypt_suite.load_metadata(backup_dir)
     K = decrypt_suite.derive_keys(password, metadata)
     results = []
@@ -96,48 +78,43 @@ def _decrypt_suite(backup_dir, output_dir, password):
         os.makedirs(sub, exist_ok=True)
         n, w, nrec, kind = decrypt_suite.decrypt_container(backup_dir, c, K, output_dir)
         success += n
-        results.append({'container': c, 'kind': kind,
-                        'records': nrec, 'files': n, 'size': w})
-    stats = {'success': success, 'failed': 0, 'total': success,
-             'containers': len(results)}
-    return results, stats
-
+        results.append({'container': c, 'kind': kind, 'records': nrec, 'files': n, 'size': w})
+    return results, {'success': success, 'failed': 0, 'total': success, 'containers': len(results)}
 
 @app.route('/')
 def index():
     return render_template('index.html')
 
+# =============== 新增 API：呼出系统文件夹选择器 ===============
+@app.route('/api/select_folder')
+def select_folder():
+    root = tk.Tk()
+    root.attributes('-topmost', True)
+    root.withdraw()
+    folder_path = filedialog.askdirectory(title="选择你的 vivo 备份文件夹")
+    root.destroy()
+    return jsonify({'path': folder_path})
+# ==============================================================
 
 @app.route('/api/decrypt', methods=['POST'])
 def decrypt_backup():
-    if 'files' not in request.files:
-        return jsonify({'error': 'No files uploaded'}), 400
-    files = request.files.getlist('files')
-    if not files:
-        return jsonify({'error': 'Empty file list'}), 400
-
+    # 接收前端传来的本地路径，而不是文件
+    backup_dir = request.form.get('path', '').strip()
     fmt = request.form.get('format', 'auto')
     password = request.form.get('password', '')
 
-    temp_dir = tempfile.mkdtemp(prefix='vivo_backup_')
-    backup_dir = os.path.join(temp_dir, 'backup')
-    output_dir = os.path.join(temp_dir, 'decrypted')
-    os.makedirs(backup_dir, exist_ok=True)
+    if not backup_dir or not os.path.exists(backup_dir):
+        return jsonify({'error': '未选择有效的备份文件夹路径'}), 400
+
+    # 直接在原备份文件夹旁边创建一个 "_已解密" 文件夹，免去上传和打包 ZIP 的漫长等待
+    output_dir = os.path.join(backup_dir, '_已解密')
     os.makedirs(output_dir, exist_ok=True)
 
     try:
-        # Save uploaded files (reconstruct directory structure)
-        for file in files:
-            if file.filename:
-                filepath = os.path.join(backup_dir, file.filename.replace('\\', '/'))
-                os.makedirs(os.path.dirname(filepath), exist_ok=True)
-                file.save(filepath)
-
-        # Detect / force format
         detected = detect_format(backup_dir)
         use_fmt = fmt if fmt != 'auto' else (detected or '')
         if not use_fmt:
-            raise ValueError('无法识别备份格式：缺少 db/（互传）或 metadata/common（办公套件）')
+            raise ValueError('无法识别备份格式：请确保选择了正确的备份根目录。该目录下应包含 db/ 或 metadata')
 
         if use_fmt == 'phoneclone':
             results, stats = _decrypt_phoneclone(backup_dir, output_dir)
@@ -146,64 +123,27 @@ def decrypt_backup():
             results, stats = _decrypt_suite(backup_dir, output_dir, password)
             meta = decrypt_suite.load_metadata(backup_dir)
 
-        zip_path = os.path.join(temp_dir, 'decrypted_backup.zip')
-        _zip_dir(output_dir, zip_path)
-
         return jsonify({
             'success': True,
             'format': use_fmt,
             'metadata': meta,
             'stats': stats,
+            'output_dir': output_dir, # 告诉前端保存在哪里了
             'files': results[:200],
-            'download_url': f'/api/download/{os.path.basename(temp_dir)}'
+            'download_url': None # 不再需要下载 ZIP
         })
 
     except Exception as e:
-        if os.path.exists(temp_dir):
-            shutil.rmtree(temp_dir, ignore_errors=True)
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
 
-
-@app.route('/api/download/<session_id>')
-def download_result(session_id):
-    temp_dir = os.path.join(tempfile.gettempdir(), session_id)
-    zip_path = os.path.join(temp_dir, 'decrypted_backup.zip')
-    if not os.path.exists(zip_path):
-        return jsonify({'error': 'File not found or expired'}), 404
-    response = send_file(zip_path, as_attachment=True,
-                         download_name='vivo_backup_decrypted.zip',
-                         mimetype='application/zip')
-    # best-effort cleanup after streaming
-    try:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-    except Exception:
-        pass
-    return response
-
-
 @app.route('/api/info')
 def info():
-    return jsonify({
-        'name': 'vivo Backup Decryptor',
-        'version': '1.1.0',
-        'formats': [
-            {'id': 'phoneclone', 'name': '互传 (PhoneClone)',
-             'encryption': 'XOR fixed 8-byte key', 'needs_password': False,
-             'supported': ['JPEG', 'WebP', 'PNG', 'MP4', 'ZIP', 'PDF', 'MP3']},
-            {'id': 'suite', 'name': '办公套件 (vivo Suite)',
-             'encryption': 'AES-256-GCM (password-derived)', 'needs_password': True,
-             'supported': ['Media', 'Documents', 'App data', 'Tar(.ab)', 'Stream ZIP']},
-        ],
-    })
+    return jsonify({'name': 'vivo Backup Decryptor (本地版)', 'version': '2.0'})
 
+def open_browser():
+    webbrowser.open_new('http://127.0.0.1:5000/')
 
 if __name__ == '__main__':
-    print('='*50)
-    print('vivo Backup Decryptor - Web Interface')
-    print('支持格式: 互传(PhoneClone) + 办公套件(vivo Suite)')
-    print('='*50)
-    print('Starting server at http://localhost:5000')
-    print('Press Ctrl+C to stop')
-    print('='*50)
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    Timer(1.5, open_browser).start()
+    app.run(host='127.0.0.1', port=5000)

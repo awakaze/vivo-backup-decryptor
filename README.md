@@ -2,6 +2,12 @@
 
 🔓 解密 vivo/iQOO 备份中的加密文件
 
+### 📥 下载地址
+**[👉 点此下载最新打包版 (双击即用 .exe) 👈](https://github.com/Martlnez/vivo-backup-decryptor/releases/latest)**
+
+> **⚠️ 注意与支持**：
+> 现在 Release 里的打包版已经初步可用，但由于目前缺乏更多样本，并没有进行深度的优化测试。如果有用户不能正常解密，可以通过提交 GitHub Issue 或者联系 **B站 ID：GoogleLLC** 免费协助处理。
+
 <div align="center">
 
 ![Python](https://img.shields.io/badge/Python-3.6+-blue.svg)

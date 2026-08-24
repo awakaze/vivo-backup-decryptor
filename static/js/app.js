@@ -1,15 +1,11 @@
-// vivo Backup Decryptor - Web Interface JavaScript
-
-let selectedFiles = [];
-let downloadUrl = '';
+// vivo Backup Decryptor - Web Interface JavaScript (本地极速版)
 
 // DOM Elements
-const dropZone = document.getElementById('dropZone');
-const fileInput = document.getElementById('fileInput');
-const browseBtn = document.getElementById('browseBtn');
-const fileInfo = document.getElementById('fileInfo');
-const fileCount = document.getElementById('fileCount');
+const backupPathInput = document.getElementById('backupPath');
+const btnSelectFolder = document.getElementById('btnSelectFolder');
 const decryptBtn = document.getElementById('decryptBtn');
+const passwordInput = document.getElementById('passwordInput'); // 如果你的 HTML 没这个 ID 请确保它存在
+const formatSelect = document.getElementById('formatSelect');   // 如果你的 HTML 没这个 ID 请确保它存在
 
 const uploadSection = document.getElementById('uploadSection');
 const progressSection = document.getElementById('progressSection');
@@ -24,123 +20,62 @@ const statTotal = document.getElementById('statTotal');
 const backupInfo = document.getElementById('backupInfo');
 const fileList = document.getElementById('fileList');
 
-const downloadBtn = document.getElementById('downloadBtn');
 const resetBtn = document.getElementById('resetBtn');
+const downloadBtn = document.getElementById('downloadBtn');
 
-// Event Listeners
-browseBtn.addEventListener('click', () => {
-    fileInput.click();
-});
-
-fileInput.addEventListener('change', (e) => {
-    handleFiles(e.target.files);
-});
-
-dropZone.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    dropZone.classList.add('drag-over');
-});
-
-dropZone.addEventListener('dragleave', () => {
-    dropZone.classList.remove('drag-over');
-});
-
-dropZone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropZone.classList.remove('drag-over');
-
-    const items = e.dataTransfer.items;
-    if (items) {
-        handleDroppedItems(items);
+// 1. 唤起系统文件夹选择器
+btnSelectFolder.addEventListener('click', async () => {
+    try {
+        const response = await fetch('/api/select_folder');
+        const data = await response.json();
+        if (data.path) {
+            backupPathInput.value = data.path;
+        }
+    } catch (err) {
+        console.error('无法唤起选择窗口:', err);
+        alert('无法唤起文件夹选择窗口，请检查后端运行状态。');
     }
 });
 
+// 2. 绑定解密和重置按钮
 decryptBtn.addEventListener('click', startDecryption);
-downloadBtn.addEventListener('click', downloadFiles);
 resetBtn.addEventListener('click', reset);
 
-// Handle file selection
-function handleFiles(files) {
-    selectedFiles = Array.from(files);
-
-    if (selectedFiles.length === 0) {
-        return;
-    }
-
-    fileCount.textContent = `${selectedFiles.length} files`;
-    fileInfo.style.display = 'block';
+// 如果原本有下载按钮，现在隐藏它（因为文件已经直接保存在本地了）
+if (downloadBtn) {
+    downloadBtn.style.display = 'none'; 
 }
 
-// Handle dropped items (folders)
-async function handleDroppedItems(items) {
-    const files = [];
-
-    for (let i = 0; i < items.length; i++) {
-        const item = items[i].webkitGetAsEntry();
-        if (item) {
-            await traverseFileTree(item, '', files);
-        }
-    }
-
-    handleFiles(files);
-}
-
-// Recursively traverse file tree
-function traverseFileTree(item, path, files) {
-    return new Promise((resolve) => {
-        if (item.isFile) {
-            item.file((file) => {
-                const newFile = new File([file], path + file.name, { type: file.type });
-                files.push(newFile);
-                resolve();
-            });
-        } else if (item.isDirectory) {
-            const dirReader = item.createReader();
-            dirReader.readEntries(async (entries) => {
-                for (let entry of entries) {
-                    await traverseFileTree(entry, path + item.name + '/', files);
-                }
-                resolve();
-            });
-        }
-    });
-}
-
-// Start decryption process
+// 3. 开始解密流程
 async function startDecryption() {
-    if (selectedFiles.length === 0) {
-        alert('Please select backup files first');
+    const backupPath = backupPathInput.value.trim();
+
+    if (!backupPath) {
+        alert('请先选择或输入 vivo 备份文件夹的路径！');
         return;
     }
 
-    // Show progress
+    // 切换界面状态
     uploadSection.style.display = 'none';
     progressSection.style.display = 'block';
 
-    // Prepare form data
+    // 准备发送给后端的数据（只需发送路径和密码）
     const formData = new FormData();
-    selectedFiles.forEach((file) => {
-        formData.append('files', file, file.name);
-    });
-    const formatSelect = document.getElementById('formatSelect');
-    const passwordInput = document.getElementById('passwordInput');
+    formData.append('path', backupPath);
     formData.append('format', formatSelect ? formatSelect.value : 'auto');
     formData.append('password', passwordInput ? passwordInput.value : '');
 
     try {
-        // Update progress
-        updateProgress(10, 'Uploading files...');
+        updateProgress(50, '正在本地极速解密中，请稍候...');
 
-        // Send to server
+        // 发送请求
         const response = await fetch('/api/decrypt', {
             method: 'POST',
             body: formData
         });
 
-        updateProgress(50, 'Processing files...');
-
         if (!response.ok) {
-            throw new Error(`Server error: ${response.status}`);
+            throw new Error(`服务器错误: ${response.status}`);
         }
 
         const result = await response.json();
@@ -149,53 +84,56 @@ async function startDecryption() {
             throw new Error(result.error);
         }
 
-        updateProgress(100, 'Complete!');
+        updateProgress(100, '解密完成！');
 
-        // Show results
+        // 延迟展示结果
         setTimeout(() => {
             showResults(result);
+            // 弹出重要提示，告知用户文件保存在哪里
+            alert(`解密成功！\n文件已直接保存在原备份目录下的 "_已解密" 文件夹中：\n\n${result.output_dir}`);
         }, 500);
 
     } catch (error) {
-        console.error('Decryption error:', error);
-        alert(`Decryption failed: ${error.message}`);
+        console.error('解密错误:', error);
+        alert(`解密失败: ${error.message}`);
         reset();
     }
 }
 
-// Update progress bar
+// 4. 更新进度条
 function updateProgress(percent, text) {
     progressFill.style.width = `${percent}%`;
     progressText.textContent = text;
 }
 
-// Show results
+// 5. 展示解密结果
 function showResults(result) {
     progressSection.style.display = 'none';
     resultsSection.style.display = 'block';
 
-    // Update stats
+    // 更新数据统计
     statSuccess.textContent = result.stats.success;
     statFailed.textContent = result.stats.failed;
     statTotal.textContent = result.stats.total;
 
-    // Show format info
+    // 显示格式信息
     const fmtName = result.format === 'suite' ? '办公套件 (vivo Suite, AES-GCM)'
                     : result.format === 'phoneclone' ? '互传 (PhoneClone, XOR)' : 'Unknown';
     backupInfo.innerHTML = `<p><strong>格式:</strong> ${fmtName}</p>`;
+    backupInfo.innerHTML += `<p><strong>保存位置:</strong> ${result.output_dir}</p>`;
 
-    // Show backup info
+    // 显示元数据信息
     if (result.metadata) {
         const meta = result.metadata;
-        if (meta.model) backupInfo.innerHTML += `<p><strong>Device:</strong> ${meta.model}</p>`;
-        if (meta.backupPackageVer) backupInfo.innerHTML += `<p><strong>Backup Version:</strong> ${meta.backupPackageVer}</p>`;
-        if (meta.success !== undefined) backupInfo.innerHTML += `<p><strong>Status:</strong> ${meta.success ? '✅ Complete' : '⚠️ Incomplete'}</p>`;
-        if (meta.d7) backupInfo.innerHTML += `<p><strong>设备型号:</strong> ${meta.d7}</p>`;
-        if (result.stats.index_entries !== undefined) backupInfo.innerHTML += `<p><strong>Index Entries:</strong> ${result.stats.index_entries}</p>`;
-        if (result.stats.containers !== undefined) backupInfo.innerHTML += `<p><strong>容器数:</strong> ${result.stats.containers}</p>`;
+        if (meta.model) backupInfo.innerHTML += `<p><strong>设备型号:</strong> ${meta.model}</p>`;
+        if (meta.backupPackageVer) backupInfo.innerHTML += `<p><strong>备份版本:</strong> ${meta.backupPackageVer}</p>`;
+        if (meta.success !== undefined) backupInfo.innerHTML += `<p><strong>状态:</strong> ${meta.success ? '✅ 完整' : '⚠️ 不完整'}</p>`;
+        if (meta.d7) backupInfo.innerHTML += `<p><strong>设备型号(Suite):</strong> ${meta.d7}</p>`;
+        if (result.stats.index_entries !== undefined) backupInfo.innerHTML += `<p><strong>索引条目:</strong> ${result.stats.index_entries}</p>`;
+        if (result.stats.containers !== undefined) backupInfo.innerHTML += `<p><strong>容器数量:</strong> ${result.stats.containers}</p>`;
     }
 
-    // Show file list (supports both formats)
+    // 显示文件列表片段
     if (result.files && result.files.length > 0) {
         const isSuite = result.format === 'suite';
         const fileItems = result.files
@@ -204,17 +142,17 @@ function showResults(result) {
             .map(f => {
                 if (isSuite) {
                     return `
-                        <div class="file-item">
-                            <span class="file-name">${f.container}</span>
-                            <span class="file-type">${f.files} 文件 / ${(f.size/1048576).toFixed(1)} MB</span>
+                        <div class="file-item" style="display:flex; justify-content:space-between; border-bottom:1px solid #eee; padding:5px 0;">
+                            <span class="file-name" style="word-break: break-all;">${f.container}</span>
+                            <span class="file-type" style="color: #666; font-size: 0.9em;">${f.files} 文件 / ${(f.size/1048576).toFixed(1)} MB</span>
                         </div>
                     `;
                 }
-                const name = (f.original_name || '').split('/').pop();
+                const name = (f.original_name || '').split(/[\\/]/).pop();
                 return `
-                    <div class="file-item">
-                        <span class="file-name">${name}</span>
-                        <span class="file-type">${f.type || ''}</span>
+                    <div class="file-item" style="display:flex; justify-content:space-between; border-bottom:1px solid #eee; padding:5px 0;">
+                        <span class="file-name" style="word-break: break-all;">${name}</span>
+                        <span class="file-type" style="color: #666; font-size: 0.9em;">${f.type || '未知类型'}</span>
                     </div>
                 `;
             })
@@ -224,48 +162,34 @@ function showResults(result) {
 
         if (result.files.length > 50) {
             fileList.innerHTML += `
-                <div class="file-item">
-                    <span class="file-name">... and ${result.files.length - 50} more items</span>
+                <div class="file-item" style="text-align:center; padding:10px 0; color:#888;">
+                    <span>... 以及其他 ${result.files.length - 50} 个项目（已全部保存在本地）</span>
                 </div>
             `;
         }
+    } else {
+        fileList.innerHTML = `<div style="text-align:center; padding:20px; color:#999;">无详细文件列表</div>`;
     }
-
-    // Store download URL
-    downloadUrl = result.download_url;
 }
 
-// Download files
-function downloadFiles() {
-    if (!downloadUrl) {
-        alert('No files to download');
-        return;
-    }
-
-    window.location.href = downloadUrl;
-}
-
-// Reset to initial state
+// 6. 重置界面状态
 function reset() {
-    selectedFiles = [];
-    downloadUrl = '';
-
-    fileInfo.style.display = 'none';
+    backupPathInput.value = '';
+    
     uploadSection.style.display = 'block';
     progressSection.style.display = 'none';
     resultsSection.style.display = 'none';
 
-    fileInput.value = '';
     progressFill.style.width = '0%';
-    progressText.textContent = 'Initializing...';
+    progressText.textContent = '准备就绪...';
 }
 
-// Load tool info on page load
+// 页面加载完毕后获取后端信息
 window.addEventListener('DOMContentLoaded', async () => {
     try {
         const response = await fetch('/api/info');
         const info = await response.json();
-        console.log('vivo Backup Decryptor loaded:', info);
+        console.log('vivo Backup Decryptor (本地极速版) loaded:', info);
     } catch (error) {
         console.error('Failed to load tool info:', error);
     }
