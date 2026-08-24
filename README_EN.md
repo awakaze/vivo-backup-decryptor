@@ -1,6 +1,10 @@
 # vivo Backup Decryptor
 
-🔓 Decrypt encrypted files from vivo/iQOO PhoneClone (互传) backups
+🔓 Decrypt encrypted files from vivo/iQOO backups
+
+> **Two independent formats:**
+> - `decrypt.py` — old **PhoneClone (互传)** backups: SHA-1 hash filenames + LevelDB index + **XOR** encryption (this README).
+> - `decrypt_suite.py` — new **vivo Suite (办公套件)** backups: `app/common/personal/` dirs + **AES-256-GCM** encryption (password-derived key). See the [vivo Suite section](README.md#新版-vivo-办公套件备份解密decrypt_suitepy) in the Chinese README.
 
 <div align="center">
 
@@ -280,6 +284,97 @@ python -m pytest
 # Run linter
 python -m pylint decrypt.py
 ```
+
+---
+
+# vivo Suite Backup Decryption (`decrypt_suite.py`)
+
+Decrypts the **new vivo Suite (办公套件 / PC suite)** backup format (AES-256-GCM).
+Independent from the PhoneClone XOR tool above. **Requires the backup password.**
+
+## Quick start
+
+```bash
+pip install cryptography
+
+# Decrypt whole backup (password = the one set when the backup was created)
+python decrypt_suite.py "<backup dir>" "<output dir>" Wangyanke0120
+
+# Decrypt a single container (e.g. WeChat data pzv)
+python decrypt_suite.py "<backup dir>" "<output dir>" Wangyanke0120 --only pzv
+```
+
+## Backup directory structure
+
+```
+backup_dir/
+├─ metadata       plaintext JSON (d1..d6 key material + device info)
+├─ manifest       encrypted (JSON index after decrypt)
+├─ business_info  encrypted
+├─ app/ common/ personal/ settings/ special/   ← encrypted data records
+└─ .nomedia
+```
+
+Large files are chunked into ~1GB parts: `base` + `base__sub1` … `base__subN`.
+
+## Key chain
+
+```
+password = the backup password
+
+① KEK = PBKDF2-HMAC-SHA256(password, salt=base64decode(metadata.d5), iterations=10000, dklen=32)
+② K   = AES-256-GCM-decrypt(KEK, nonce=d1[0:12], ct+tag=d1[12:44]+d1[44:60])
+        d1 = 60 bytes = [12 nonce][32 ct][16 tag]; K = content key for all records
+```
+
+Reverse-engineered from `com.vivo.backuprestore` (`VivoEncryptionUtil.generateStrongPasswordHash`,
+`VivoDecryptor.beginDecryption`, `EncryptedOutputStream.writeBuffer`).
+
+## Record format (the critical part)
+
+Each encrypted file is a sequence of records written by `EncryptedOutputStream.writeBuffer`:
+
+```
+[4-byte big-endian len][12-byte iv][AES-GCM ciphertext (len bytes = ct + 16-byte tag)]
+```
+
+- Full record len = `3276816 (0x320010)` (3,276,800 buffer + 16 tag).
+- Each ~1GB part ≈ 328 records.
+- **Each record has its OWN random iv.**
+
+⚠️ You MUST decrypt each record with its own iv. Using the first record's iv for the
+whole block yields valid output only for record 0 — everything after is garbage
+(which is why earlier tools wrongly concluded the bulk was a second encryption layer).
+
+```
+per record:
+  nonce = record[4:16]
+  plaintext = AES-256-GCM-CTR(K, nonce=iv, counter=iv||0x00000002, data=ct minus trailing 16-byte tag)
+```
+
+CTR mode (ignoring the tag) makes decryption resilient to interrupted backups.
+
+## Decrypted container types
+
+| Container | Content | Type |
+|---|---|---|
+| pzv / kbv / qbv | WeChat / QQ / WeWork data | Android Backup (.ab) tar |
+| abv / prv / usv / ... | Albums, My Files, Apps | Streaming ZIP |
+
+- **tar (.ab):** `"ANDROID BACKUP\n5\n0\nnone\n"` + ustar tar. Entries named `apps/<pkg>/...`.
+  Parse: validate checksum, skip 512-padding after file data.
+- **Streaming ZIP:** concatenated `PK\x03\x04` local headers, no central directory.
+  Parse: absolute cursor, filename validity filter to drop false-positive PK.
+
+## Example recovery (156GB backup)
+
+| Container | Recovered |
+|---|---|
+| abv | 1564 MP4 videos / 52GB (1563 playable) |
+| prv | 28707 files (28036 JPG, 27971 valid) |
+| kbv | 70331 files (QQ data) |
+| xbv | 2001 documents (942 docx, 520 doc, 178 xlsx, 146 pdf) |
+| qbv / pzv | WeWork 8010 files / WeChat hundreds of thousands |
 
 ## 📄 License
 

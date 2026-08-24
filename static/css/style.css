@@ -495,3 +495,44 @@ body {
         width: 100%;
     }
 }
+
+/* Options (format selector + password) */
+.options {
+    margin: 18px 0;
+    padding: 14px 16px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px;
+    text-align: left;
+}
+.option-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+.option-label {
+    min-width: 72px;
+    font-size: 0.9rem;
+    color: rgba(255, 255, 255, 0.85);
+}
+.option-select,
+.option-input {
+    flex: 1;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.35);
+    color: #fff;
+    font-size: 0.9rem;
+    outline: none;
+}
+.option-select:focus,
+.option-input:focus {
+    border-color: #6a5cff;
+}
+.option-hint {
+    margin: 6px 0 0;
+    font-size: 0.78rem;
+    color: rgba(255, 255, 255, 0.5);
+}

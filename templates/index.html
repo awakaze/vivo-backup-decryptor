@@ -34,6 +34,23 @@
                         </div>
                     </div>
 
+                    <div class="options">
+                        <div class="option-row">
+                            <label class="option-label" for="formatSelect">备份格式</label>
+                            <select id="formatSelect" class="option-select">
+                                <option value="auto">自动检测</option>
+                                <option value="phoneclone">互传 (PhoneClone, XOR)</option>
+                                <option value="suite">办公套件 (vivo Suite, AES-GCM)</option>
+                            </select>
+                        </div>
+                        <div class="option-row">
+                            <label class="option-label" for="passwordInput">备份密码</label>
+                            <input type="password" id="passwordInput" class="option-input"
+                                   placeholder="办公套件备份需要（创建时设置的密码）">
+                        </div>
+                        <p class="option-hint" id="passwordHint">办公套件（AES-GCM）备份需要填写创建备份时设置的密码；互传（XOR）无需密码。</p>
+                    </div>
+
                     <div class="file-info" id="fileInfo" style="display: none;">
                         <div class="info-row">
                             <span class="info-label">Selected:</span>

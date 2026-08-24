@@ -2,6 +2,10 @@
 
 ## 快速开始指南
 
+> 本项目支持**两种独立备份格式**，选择依据：
+> - 目录含 `db/` + 40 位哈希文件名 → **互传**（用 `decrypt.py`，XOR，无需密码）
+> - 目录含 `metadata` + `app/ common/ personal/` → **办公套件**（用 `decrypt_suite.py`，AES-GCM，需要密码）
+
 ### 方法一：命令行工具
 
 #### 1. 克隆仓库
@@ -10,7 +14,7 @@ git clone https://github.com/Martlnez/vivo-backup-decryptor.git
 cd vivo-backup-decryptor
 ```
 
-#### 2. 运行解密
+#### 2. 运行解密 — 互传（PhoneClone，XOR）
 ```bash
 # 基础用法（输出到默认目录）
 python decrypt.py "备份文件夹路径"
@@ -22,13 +26,24 @@ python decrypt.py "备份文件夹路径" "输出文件夹路径"
 python decrypt.py "备份文件夹路径" -v
 ```
 
+#### 3. 运行解密 — 办公套件（vivo Suite，AES-GCM）
+```bash
+pip install cryptography
+
+# 解密整个备份（密码 = 创建备份时设置的密码）
+python decrypt_suite.py "备份文件夹路径" "输出文件夹路径" Wangyanke0120
+
+# 只解某个容器（如微信数据 pzv）
+python decrypt_suite.py "备份文件夹路径" "输出文件夹路径" Wangyanke0120 --only pzv
+```
+
 #### 示例
 ```bash
 # Windows
 python decrypt.py "C:\Users\YourName\Desktop\vivo S16 20260806_202318"
 
-# Linux/macOS
-python decrypt.py "/home/user/backup/vivo S16 20260806_202318"
+# 办公套件
+python decrypt_suite.py "C:\backup\1787299407451-xxxx" "C:\out" Wangyanke0120
 ```
 
 ---
@@ -52,9 +67,11 @@ python web.py
 
 #### 4. 使用界面
 1. 拖拽或选择备份文件夹
-2. 点击"开始解密"
-3. 等待处理完成
-4. 下载解密后的 ZIP 文件
+2. 选择备份格式（默认"自动检测"，会自动识别是互传还是办公套件）
+3. 若是办公套件备份，填写**备份密码**
+4. 点击"开始解密"
+5. 等待处理完成
+6. 下载解密后的 ZIP 文件
 
 ---
 
@@ -72,7 +89,7 @@ python web.py
 
 ### ❓ 文件夹结构是什么样的？
 
-正确的备份文件夹应包含：
+**互传（PhoneClone，用 `decrypt.py`）：**
 ```
 备份文件夹/
 ├── .backup          (JSON 元数据文件)
@@ -82,11 +99,20 @@ python web.py
 └── [40位哈希文件]   (加密的数据文件)
 ```
 
+**办公套件（vivo Suite，用 `decrypt_suite.py`）：**
+```
+备份文件夹/
+├── metadata         (明文 JSON，含 d1..d6 密钥材料)
+├── manifest / business_info   (加密)
+├── app/ common/ personal/ settings/ special/   (加密数据)
+└── .nomedia
+```
+
 ### ❓ 解密失败怎么办？
 
 1. **确认是 vivo/iQOO 备份**
-   - 检查是否有 `.backup` 文件
-   - 确认备份版本是否为 2
+   - 互传：检查是否有 `.backup` 文件、备份版本是否为 2
+   - 办公套件：检查是否有 `metadata` 文件，且已正确填写备份密码
 
 2. **检查文件完整性**
    - 备份是否完整（`.backup` 中 `success: true`）

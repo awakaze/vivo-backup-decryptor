@@ -122,6 +122,10 @@ async function startDecryption() {
     selectedFiles.forEach((file) => {
         formData.append('files', file, file.name);
     });
+    const formatSelect = document.getElementById('formatSelect');
+    const passwordInput = document.getElementById('passwordInput');
+    formData.append('format', formatSelect ? formatSelect.value : 'auto');
+    formData.append('password', passwordInput ? passwordInput.value : '');
 
     try {
         // Update progress
@@ -175,28 +179,42 @@ function showResults(result) {
     statFailed.textContent = result.stats.failed;
     statTotal.textContent = result.stats.total;
 
+    // Show format info
+    const fmtName = result.format === 'suite' ? '办公套件 (vivo Suite, AES-GCM)'
+                    : result.format === 'phoneclone' ? '互传 (PhoneClone, XOR)' : 'Unknown';
+    backupInfo.innerHTML = `<p><strong>格式:</strong> ${fmtName}</p>`;
+
     // Show backup info
     if (result.metadata) {
         const meta = result.metadata;
-        backupInfo.innerHTML = `
-            <p><strong>Device:</strong> ${meta.model || 'Unknown'}</p>
-            <p><strong>Backup Version:</strong> ${meta.backupPackageVer || 'Unknown'}</p>
-            <p><strong>Status:</strong> ${meta.success ? '✅ Complete' : '⚠️ Incomplete'}</p>
-            <p><strong>Index Entries:</strong> ${result.stats.index_entries}</p>
-        `;
+        if (meta.model) backupInfo.innerHTML += `<p><strong>Device:</strong> ${meta.model}</p>`;
+        if (meta.backupPackageVer) backupInfo.innerHTML += `<p><strong>Backup Version:</strong> ${meta.backupPackageVer}</p>`;
+        if (meta.success !== undefined) backupInfo.innerHTML += `<p><strong>Status:</strong> ${meta.success ? '✅ Complete' : '⚠️ Incomplete'}</p>`;
+        if (meta.d7) backupInfo.innerHTML += `<p><strong>设备型号:</strong> ${meta.d7}</p>`;
+        if (result.stats.index_entries !== undefined) backupInfo.innerHTML += `<p><strong>Index Entries:</strong> ${result.stats.index_entries}</p>`;
+        if (result.stats.containers !== undefined) backupInfo.innerHTML += `<p><strong>容器数:</strong> ${result.stats.containers}</p>`;
     }
 
-    // Show file list
+    // Show file list (supports both formats)
     if (result.files && result.files.length > 0) {
+        const isSuite = result.format === 'suite';
         const fileItems = result.files
-            .filter(f => f.status === 'success')
+            .filter(f => f.status === 'success' || f.files !== undefined)
             .slice(0, 50)
             .map(f => {
-                const name = f.original_name.split('/').pop();
+                if (isSuite) {
+                    return `
+                        <div class="file-item">
+                            <span class="file-name">${f.container}</span>
+                            <span class="file-type">${f.files} 文件 / ${(f.size/1048576).toFixed(1)} MB</span>
+                        </div>
+                    `;
+                }
+                const name = (f.original_name || '').split('/').pop();
                 return `
                     <div class="file-item">
                         <span class="file-name">${name}</span>
-                        <span class="file-type">${f.type}</span>
+                        <span class="file-type">${f.type || ''}</span>
                     </div>
                 `;
             })
@@ -207,7 +225,7 @@ function showResults(result) {
         if (result.files.length > 50) {
             fileList.innerHTML += `
                 <div class="file-item">
-                    <span class="file-name">... and ${result.files.length - 50} more files</span>
+                    <span class="file-name">... and ${result.files.length - 50} more items</span>
                 </div>
             `;
         }

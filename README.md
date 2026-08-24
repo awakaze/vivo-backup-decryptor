@@ -1,6 +1,6 @@
 # vivo 备份解密工具
 
-🔓 解密 vivo/iQOO 互传（PhoneClone）备份中的加密文件
+🔓 解密 vivo/iQOO 备份中的加密文件
 
 <div align="center">
 
@@ -11,6 +11,20 @@
 [English](README_EN.md) | 简体中文
 
 </div>
+
+> ## ⚠️ 两种备份格式，两个独立工具
+>
+> | | 老版互传（PhoneClone） | 新版办公套件（vivo Suite） |
+> |---|---|---|
+> | 入口 | `decrypt.py` | `decrypt_suite.py` |
+> | 结构 | 哈希文件名 + `db/` LevelDB | `app/ common/ personal/ settings/ special/` 目录 |
+> | 加密 | **XOR**（固定 8 字节密钥） | **AES-256-GCM**（密码派生密钥） |
+> | 需要密码 | 否 | 是（创建备份时设置的密码） |
+> | 解密原理 | 见下文「工作原理」 | 见下文「新版 vivo 办公套件备份解密」 |
+>
+> **两种格式完全不同、相互独立**，请根据备份目录结构选择对应工具：
+> 目录含 `db/` 文件夹、文件名是 40 位十六进制 → 用 `decrypt.py`；
+> 目录含 `app/ common/ personal/` 子目录和 `metadata` → 用 `decrypt_suite.py`。
 
 ## ✨ 功能特点
 
@@ -309,6 +323,101 @@ MIT License - 详见 [LICENSE](LICENSE) 文件
 
 - [快速开始指南](QUICKSTART.md) - 详细的使用说明
 - [English README](README_EN.md) - English version
+
+---
+
+# 新版 vivo 办公套件备份解密（`decrypt_suite.py`）
+
+> 解密 **vivo 办公套件（vivo Suite / PC 端互传套件）** 生成的新版备份。
+> 与上面的 `decrypt.py`（老版互传，XOR）**相互独立**，选择依据见顶部对比表。
+
+## 快速开始
+
+```powershell
+pip install cryptography
+
+# 解密整个备份（密码 = 创建备份时设置的密码）
+python decrypt_suite.py "<备份目录>" "<输出目录>" Wangyanke0120
+
+# 只解某个容器（如微信数据 pzv）
+python decrypt_suite.py "<备份目录>" "<输出目录>" Wangyanke0120 --only pzv
+```
+
+输出按手机上真实路径重建（`storage/emulated/0/...`、`apps/<包名>/...`）。
+
+## 备份目录结构
+
+```
+备份目录/
+├─ metadata       明文 JSON（d1..d6 密钥材料 + 机型/账号）
+├─ manifest       加密，解密后为 JSON 索引
+├─ business_info  加密，解密后为 JSON（备份说明）
+├─ result_info / device_info / status_temp(_temp) / backup_log
+├─ app/ common/ personal/ settings/ special/   ← 加密数据记录
+└─ .nomedia
+```
+
+- `metadata`、`result_info`、`device_info` 是明文。
+- 大文件按 ~1GB 分块：`基名` + `基名__sub1..__subN`，每块内含多条记录。
+
+## 密钥链（破解的关键）
+
+```
+密码 = 创建备份时设置的密码
+
+① KEK = PBKDF2-HMAC-SHA256( 密码, 盐=base64解码(metadata.d5), 迭代=10000, 输出=32字节 )
+        metadata.d5 是 32 字节【盐】
+② K   = AES-256-GCM 解密( KEK, nonce=d1[0:12], 密文+标签=d1[12:44]+d1[44:60] )
+        metadata.d1 = 60 字节 = [12 nonce][32 密文][16 标签]
+        K 即"内容密钥"，同一备份内所有记录共用
+```
+
+逆向依据：反编译手机端「备份与恢复」`com.vivo.backuprestore`（`VivoEncryptionUtil.generateStrongPasswordHash` = PBKDF2-HmacSHA256，`VivoDecryptor.beginDecryption`，`EncryptedOutputStream.writeBuffer`）。
+
+## 记录格式（最容易踩的坑）
+
+每个加密文件 = 多条记录：
+
+```
+[4字节 大端 len] [12字节 iv] [AES-GCM 密文（len 字节 = 密文 + 16字节标签）]
+```
+
+- 完整记录 `len = 3276816 (0x320010)`（缓冲 3,276,800 字节 + 16 标签）。
+- 每个 ~1GB 分块 ≈ 328 条记录。
+- **每条记录有自己的随机 iv**。
+
+⚠️ **必须逐记录用各自的 iv 解密**。若用第一条 iv 解整块，
+只有第一条对，其余全成乱码（曾被误判为"二次加密/不可恢复"）。
+
+```
+每条记录：
+  nonce = record[4:16]
+  明文 = AES-256-GCM-CTR( K, nonce=iv, counter=iv||0x00000002, 数据=去掉末尾16字节tag )
+```
+
+用 **CTR** 忽略末尾标签 → 备份中断也能解出已写入内容（断点续解）。
+
+## 解密后的容器类型
+
+| 容器 | 内容 | 类型 |
+|---|---|---|
+| pzv / kbv / qbv | 微信 / QQ / 企业微信数据 | Android Backup (.ab) tar |
+| abv / prv / usv / ... | 相册、我的文件、App 等 | 流式 ZIP |
+
+- **tar（.ab）**：`"ANDROID BACKUP\n5\n0\nnone\n"` + ustar tar。条目名 = `apps/<包名>/...`。
+  解析要点：校验 checksum、跳过文件数据的 512 对齐填充。
+- **流式 ZIP**：连续 `PK\x03\x04` 局部头（无中央目录，普通 unzip 报"不是 zip"）。
+  解析要点：绝对游标定位、文件名合法性校验过滤假阳性 PK。
+
+## 实际恢复成果（156GB 主备份示例）
+
+| 容器 | 恢复量 |
+|---|---|
+| abv | 1564 个 MP4 视频 / 52GB（1563 个可播放）|
+| prv | 28707 个文件（28036 张 JPG，27971 张有效）|
+| kbv | 70331 个文件（QQ 数据）|
+| xbv | 2001 个文档（942 docx、520 doc、178 xlsx、146 pdf）|
+| qbv / pzv | 企业微信 8010 个文件 / 微信数十万文件 |
 
 ---
 
