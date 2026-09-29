@@ -107,6 +107,12 @@ function updateProgress(percent, text) {
 }
 
 // 5. 展示解密结果
+function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+}
+
 function showResults(result) {
     progressSection.style.display = 'none';
     resultsSection.style.display = 'block';
@@ -131,6 +137,17 @@ function showResults(result) {
         if (meta.d7) backupInfo.innerHTML += `<p><strong>设备型号(Suite):</strong> ${meta.d7}</p>`;
         if (result.stats.index_entries !== undefined) backupInfo.innerHTML += `<p><strong>索引条目:</strong> ${result.stats.index_entries}</p>`;
         if (result.stats.containers !== undefined) backupInfo.innerHTML += `<p><strong>容器数量:</strong> ${result.stats.containers}</p>`;
+    }
+
+    // 显示提示：回退命名 / 降级存放 / 容器失败
+    const warnings = (result.stats && result.stats.warnings) || [];
+    if (warnings.length > 0) {
+        backupInfo.innerHTML += `<p><strong>提示:</strong> ${warnings.length} 条（部分文件使用了回退命名或未成功写入）</p>`;
+        backupInfo.innerHTML += warnings.slice(0, 5).map(w =>
+            `<p style="color:#b45309; font-size:0.9em;">⚠️ ${escapeHtml(w)}</p>`).join('');
+        if (warnings.length > 5) {
+            backupInfo.innerHTML += `<p style="color:#b45309; font-size:0.9em;">… 其余 ${warnings.length - 5} 条见服务端窗口输出</p>`;
+        }
     }
 
     // 显示文件列表片段

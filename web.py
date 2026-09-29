@@ -36,35 +36,59 @@ def detect_format(backup_dir):
 def _decrypt_phoneclone(backup_dir, output_dir):
     hash_to_path = decrypt.parse_file_index(os.path.join(backup_dir, 'db'))
     results = []
+    warnings = []
     success = failed = 0
     for filename in os.listdir(backup_dir):
         filepath = os.path.join(backup_dir, filename)
         if not os.path.isfile(filepath): continue
         if len(filename) != 40 or not all(c in '0123456789abcdef' for c in filename): continue
-        
+
         decrypted, ext = decrypt.decrypt_file(filepath)
         if decrypted is None:
             failed += 1
             results.append({'hash': filename, 'status': 'failed', 'size': 0})
             continue
-            
+
+        # 还原原始路径；索引条目可能含控制字符，必须清洗（见 decrypt.sanitize_rel_path）
+        out_path = None
         original_path = hash_to_path.get(filename)
         if original_path:
-            original_name = os.path.basename(original_path)
-            rel_dir = os.path.dirname(original_path)
-            if rel_dir.startswith('storage/emulated/0/'):
-                rel_dir = rel_dir[len('storage/emulated/0/'):]
-            out_subdir = os.path.join(output_dir, rel_dir)
-            os.makedirs(out_subdir, exist_ok=True)
-            out_path = os.path.join(out_subdir, original_name)
-        else:
+            rel_path = original_path
+            if rel_path.startswith('storage/emulated/0/'):
+                rel_path = rel_path[len('storage/emulated/0/'):]
+            rel_path = decrypt.sanitize_rel_path(rel_path)
+            if rel_path:
+                out_path = os.path.join(output_dir, rel_path)
+        if out_path is None:
             out_path = os.path.join(output_dir, filename + ext)
-            
-        with open(out_path, 'wb') as f:
-            f.write(decrypted)
+
+        try:
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            with open(out_path, 'wb') as f:
+                f.write(decrypted)
+        except OSError as e:
+            # 名字非法 / 路径过长等 → 回退哈希名，不让单个文件拖垮整批
+            out_path = os.path.join(output_dir, filename + ext)
+            try:
+                with open(out_path, 'wb') as f:
+                    f.write(decrypted)
+                warnings.append('%s: 原名不可用，已用哈希名（%s）' % (filename, e))
+            except Exception as e2:
+                failed += 1
+                results.append({'hash': filename, 'status': 'failed', 'size': 0})
+                warnings.append('%s: 写入失败 %s' % (filename, e2))
+                continue
+
         success += 1
-        results.append({'hash': filename, 'status': 'success', 'size': len(decrypted), 'type': ext})
-    return results, {'success': success, 'failed': failed, 'total': success + failed, 'index_entries': len(hash_to_path)}
+        results.append({
+            'hash': filename,
+            'original_name': original_path or (filename + ext),
+            'status': 'success',
+            'size': len(decrypted),
+            'type': ext,
+        })
+    return results, {'success': success, 'failed': failed, 'total': success + failed,
+                     'index_entries': len(hash_to_path), 'warnings': warnings[:100]}
 
 def _decrypt_suite(backup_dir, output_dir, password):
     if not password:
@@ -72,14 +96,20 @@ def _decrypt_suite(backup_dir, output_dir, password):
     metadata = decrypt_suite.load_metadata(backup_dir)
     K = decrypt_suite.derive_keys(password, metadata)
     results = []
-    success = 0
+    warnings = []
+    success = failed = 0
     for c in decrypt_suite.list_containers(backup_dir):
-        sub = os.path.join(output_dir, c)
-        os.makedirs(sub, exist_ok=True)
-        n, w, nrec, kind = decrypt_suite.decrypt_container(backup_dir, c, K, output_dir)
+        # 单个容器失败不影响其余容器
+        try:
+            n, w, nrec, kind = decrypt_suite.decrypt_container(backup_dir, c, K, output_dir)
+        except Exception as e:
+            failed += 1
+            warnings.append('容器 %s 解密失败: %s' % (c, e))
+            continue
         success += n
         results.append({'container': c, 'kind': kind, 'records': nrec, 'files': n, 'size': w})
-    return results, {'success': success, 'failed': 0, 'total': success, 'containers': len(results)}
+    return results, {'success': success, 'failed': failed, 'total': success,
+                     'containers': len(results), 'warnings': warnings[:100]}
 
 @app.route('/')
 def index():
@@ -139,7 +169,7 @@ def decrypt_backup():
 
 @app.route('/api/info')
 def info():
-    return jsonify({'name': 'vivo Backup Decryptor (本地版)', 'version': '2.0'})
+    return jsonify({'name': 'vivo Backup Decryptor (本地版)', 'version': '2.1'})
 
 def open_browser():
     webbrowser.open_new('http://127.0.0.1:5000/')
