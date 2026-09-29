@@ -3,10 +3,37 @@
 🔓 解密 vivo/iQOO 备份中的加密文件
 
 ### 📥 下载地址
+
 **[👉 点此下载最新打包版 (双击即用 .exe) 👈](https://github.com/Martlnez/vivo-backup-decryptor/releases/latest)**
 
 > **⚠️ 注意与支持**：
 > 现在 Release 里的打包版已经初步可用，但由于目前缺乏更多样本，并没有进行深度的优化测试。如果有用户不能正常解密，可以通过提交 GitHub Issue 或者联系 **B站 ID：GoogleLLC** 免费协助处理。
+
+### 📖 使用文档
+
+**[👉 快速开始指南：安装 / 命令行参数 / Web 界面 / 常见问题 👈](QUICKSTART.md)**
+
+| 文档 | 内容 |
+|---|---|
+| [QUICKSTART.md](QUICKSTART.md) | **怎么用**：安装、参数表、Web 界面、排错、更新日志 |
+| README.md（本文） | **为什么能解**：加密算法、文件格式、索引结构、密钥链、容器解析 |
+| [README_EN.md](README_EN.md) | English version |
+
+### 🖥️ 两种使用方式
+
+| | Web 版（图形界面） | 命令行版 |
+|---|---|---|
+| 入口 | 双击 Release 打包版 `web.exe`，或 `python web.py` | `python decrypt.py` / `python decrypt_suite.py` |
+| 适合 | 不熟悉命令行、单个中小型备份 | 大备份、需要日志、需要精确控制 |
+| 状态 | ⚠️ **可能不完善** | ✅ 推荐 |
+
+Web 版已知的不完善之处（细节见 [QUICKSTART](QUICKSTART.md#4-web-界面不完善说明)）：
+
+- 结果直接写进 `<备份文件夹>/_已解密`，**不打包 ZIP、不提供下载链接**，需要备份所在磁盘有足够的剩余空间
+- 定位为本机工具（`127.0.0.1:5000`），不是上传式的在线服务
+- 没有命令行版的 `--log` / `--only` / `--keep-hash-names`，输出位置固定不可选
+- 提示信息（回退命名 / 降级 / 容器失败）只展示前 5 条，完整列表见服务端窗口
+- 几十 GB 以上的备份建议走命令行版：可以 `--log` 落盘日志、可以 `--only` 按容器分批跑、中断后直接重跑
 
 <div align="center">
 
@@ -34,11 +61,12 @@
 
 ## ✨ 功能特点
 
-- 🚀 **快速简单** - 纯 Python 实现，无需第三方依赖
+- 🚀 **快速简单** - 纯 Python 实现，命令行工具无第三方依赖
 - 📁 **智能恢复** - 自动还原原始文件名和文件夹结构
 - 🎯 **多格式支持** - 支持 JPEG、WebP、PNG、MP4 等多种格式
 - 🖥️ **Web 界面** - 提供易用的浏览器图形界面
 - 🔍 **自动识别** - 自动检测文件类型
+- 📝 **可留痕** - 支持将控制台输出写入日志文件（`--log`）
 
 ## 📋 支持设备
 
@@ -51,63 +79,9 @@
 
 ✅ 已在备份格式版本 2 (`backupPackageVer: 2`) 上测试通过
 
-## 🚀 快速开始
-
-### 方法一：命令行工具
-
-```bash
-# 基本用法
-python decrypt.py "备份文件夹"
-
-# 指定输出目录
-python decrypt.py "备份文件夹" "输出文件夹"
-
-# 详细输出模式
-python decrypt.py "备份文件夹" -v
-
-# 保留哈希文件名
-python decrypt.py "备份文件夹" --keep-hash-names
-```
-
-### 方法二：Web 界面（推荐）
-
-```bash
-# 安装依赖（可选）
-pip install flask
-
-# 启动 Web 服务器
-python web.py
-
-# 在浏览器中打开
-# http://localhost:5000
-```
-
-然后通过拖放或文件选择器上传您的备份文件夹。
-
-## 📦 安装
-
-### 系统要求
-
-- Python 3.6 或更高版本
-- 命令行工具无需外部依赖
-- Web 界面需要 Flask（可选）
-
-### 克隆仓库
-
-```bash
-git clone https://github.com/Martlnez/vivo-backup-decryptor.git
-cd vivo-backup-decryptor
-```
-
-### 安装 Web 界面依赖（可选）
-
-```bash
-pip install flask
-# 或使用 requirements.txt
-pip install -r requirements.txt
-```
-
 ## 📂 备份文件结构
+
+**老版互传（PhoneClone，`decrypt.py`）：**
 
 ```
 备份文件夹/
@@ -119,6 +93,18 @@ pip install -r requirements.txt
 ├── 11fdb14d89dc...         # SHA-1 命名的加密数据文件
 ├── 00a5097ee4db...
 └── ...
+```
+
+**新版办公套件（vivo Suite，`decrypt_suite.py`）：**
+
+```
+备份目录/
+├─ metadata       明文 JSON（d1..d6 密钥材料 + 机型/账号）
+├─ manifest       加密，解密后为 JSON 索引
+├─ business_info  加密，解密后为 JSON（备份说明）
+├─ result_info / device_info / status_temp(_temp) / backup_log
+├─ app/ common/ personal/ settings/ special/   ← 加密数据记录
+└─ .nomedia
 ```
 
 ## 🔐 工作原理
@@ -155,100 +141,27 @@ vivo 备份使用简单的 XOR 循环加密，密钥固定为 8 字节：
 
 使用密钥偏移 4 加密的文件，包括 WebP、PNG、MP4 等。
 
-## 📊 使用示例
+### 索引解析与文件名还原（最容易踩坑的部分）
 
-### 示例 1：基本解密
+文件名不是存在文件本身，而是存在 `db/*.ldb`（LevelDB）里。本工具的做法是**把 `.ldb` 当原始字节流整体扫描**，用正则提取 `40位哈希 → "filename":"..."` 映射：
 
-```bash
-$ python decrypt.py "vivo S16 20260806_202318"
-
-从索引中找到 114 个文件映射
-
-  ✓ IMG_20260720_164053.jpg
-  ✓ Screenshot_20240202_184845.webp
-  ✓ video_20260115.mp4
-  ...
-
-==================================================
-解密完成
-==================================================
-成功: 16 个文件
-失败:  0 个文件
-输出:  vivo S16 20260806_202318_decrypted
+```
+pattern = ([0-9a-f]{40}).{0,200}"filename":"([^"]+)"
 ```
 
-### 示例 2：详细输出
+这个做法的代价：
 
-```bash
-$ python decrypt.py "backup" "restored" -v
+- LevelDB 是块存储 + 前缀压缩，块内会出现**长度前缀字节**（如 `\x1d\x0c`）
+- 极少数条目会把这类字节一起扫进 `filename`，得到形如
+  `Pictures/Screenshots\x1d\x0ct_20250114_181553.jpg` 的路径
+- Windows 不允许文件名含控制字符，写盘直接报 `[Errno 22] Invalid argument`
 
-备份信息:
-  型号: HONOR 30
-  版本: 2
-  状态: False
+本工具的处理策略：
 
-从索引中找到 114 个文件映射
+1. 清洗路径：控制字符与 Windows 非法字符 `<>:"/\|?*` 替换为 `_`，并去掉每段结尾的点和空格
+2. 若清洗后仍无法写入（或路径无效），**回退成 `<哈希>.jpg`** 并在行尾标注 `(原名不可用: ...)`
 
-  ✓ IMG_20260720_164053.jpg
-  ...
-```
-
-## 🌐 Web 界面
-
-Web 界面提供了用户友好的解密方式：
-
-1. **上传** - 拖放或浏览选择备份文件夹
-2. **处理** - 自动解密并显示进度
-3. **下载** - 以 ZIP 格式获取解密后的文件
-
-### 特性
-
-- 📤 拖放上传
-- 📊 实时进度跟踪
-- 🎨 现代深色主题界面
-- 📱 移动端响应式设计
-- 💾 批量处理支持
-
-## 🛠️ 高级用法
-
-### Python API
-
-```python
-from decrypt import decrypt_file, parse_file_index
-
-# 解密单个文件
-data, ext = decrypt_file('11fdb14d89dc23ae...')
-if data:
-    with open(f'output{ext}', 'wb') as f:
-        f.write(data)
-
-# 解析文件索引
-hash_map = parse_file_index('backup/db')
-print(hash_map['11fdb14d89dc23ae...'])
-# 输出: storage/emulated/0/DCIM/Camera/IMG_20260720.jpg
-```
-
-## ❓ 常见问题
-
-### 为什么有些文件没有原始文件名？
-
-备份可能被中断（`.backup` 中显示 `"success": false`）。文件仍可解密，但只能使用哈希值命名。
-
-### 解密后的图片能正常打开吗？
-
-可以。所有解密文件都是完整有效的图片/视频文件，可直接用任何图片查看器/播放器打开。
-
-### 密钥对所有 vivo 手机通用吗？
-
-根据测试，该密钥适用于 vivo 互传备份格式版本 2（`"backupPackageVer": 2`）。其他版本可能使用不同的密钥或加密算法。
-
-### 能恢复联系人、短信等数据吗？
-
-理论上可以。这些数据通常存储在 SQLite 数据库文件中（也会被加密），使用相同的密钥解密后可以读取。需要进一步分析数据库结构。
-
-### 为什么有的备份文件夹只有几个文件？
-
-备份过程可能被中断。`.backup` 文件中 `"success": false` 表示备份未完成。已传输的文件仍可正常解密。
+> ⚠️ 受影响的文件**内容是完整的**，只是名字无法从索引还原。因为索引本身被污染，哈希与原始名的对应关系也不再可靠。
 
 ## 🔬 技术细节
 
@@ -327,7 +240,7 @@ MIT License - 详见 [LICENSE](LICENSE) 文件
 
 ## 📖 更多文档
 
-- [快速开始指南](QUICKSTART.md) - 详细的使用说明
+- [快速开始指南](QUICKSTART.md) - 安装、参数、Web 界面、排错
 - [English README](README_EN.md) - English version
 
 ---
@@ -336,35 +249,7 @@ MIT License - 详见 [LICENSE](LICENSE) 文件
 
 > 解密 **vivo 办公套件（vivo Suite / PC 端互传套件）** 生成的新版备份。
 > 与上面的 `decrypt.py`（老版互传，XOR）**相互独立**，选择依据见顶部对比表。
-
-## 快速开始
-
-```powershell
-pip install cryptography
-
-# 解密整个备份（密码 = 创建备份时设置的密码）
-python decrypt_suite.py "<备份目录>" "<输出目录>" Wangyanke0120
-
-# 只解某个容器（如微信数据 pzv）
-python decrypt_suite.py "<备份目录>" "<输出目录>" Wangyanke0120 --only pzv
-```
-
-输出按手机上真实路径重建（`storage/emulated/0/...`、`apps/<包名>/...`）。
-
-## 备份目录结构
-
-```
-备份目录/
-├─ metadata       明文 JSON（d1..d6 密钥材料 + 机型/账号）
-├─ manifest       加密，解密后为 JSON 索引
-├─ business_info  加密，解密后为 JSON（备份说明）
-├─ result_info / device_info / status_temp(_temp) / backup_log
-├─ app/ common/ personal/ settings/ special/   ← 加密数据记录
-└─ .nomedia
-```
-
-- `metadata`、`result_info`、`device_info` 是明文。
-- 大文件按 ~1GB 分块：`基名` + `基名__sub1..__subN`，每块内含多条记录。
+> 本节只讲原理，用法与参数见 [QUICKSTART.md](QUICKSTART.md#3-命令行办公套件-decrypt_suitepy)。
 
 ## 密钥链（破解的关键）
 
@@ -414,6 +299,21 @@ python decrypt_suite.py "<备份目录>" "<输出目录>" Wangyanke0120 --only p
   解析要点：校验 checksum、跳过文件数据的 512 对齐填充。
 - **流式 ZIP**：连续 `PK\x03\x04` 局部头（无中央目录，普通 unzip 报"不是 zip"）。
   解析要点：绝对游标定位、文件名合法性校验过滤假阳性 PK。
+
+大文件按 ~1GB 分块：`基名` + `基名__sub1..__subN`，每块内含多条记录。超过 4GB 的 tar 容器会边解密边解析，不落中间临时文件。
+
+## 文件名处理与失败降级
+
+容器里的条目名来自手机真实路径，可能直接违反 Windows 命名规则。工具侧的规则：
+
+| 情况 | 处理 |
+|---|---|
+| `<>:"/\|?*` 与控制字符 | 替换为 `_`（不是删除，避免 `Документ.pdf` → `.pdf` 变成隐藏文件）|
+| 每段结尾的点和空格 | 去掉（否则 Windows 静默截断导致撞名）|
+| `CON / PRN / AUX / NUL / COM1-9 / LPT1-9` | 前面加 `_` |
+| 其他 Unicode（中文、重音字母、西里尔文等）| 原样保留 |
+| 路径超过 260 字符等仍写不进去 | 降级写入 `<输出目录>/<容器>/_flat/<序号>_<文件名>`，同时打印一行 `! 降级:` |
+| 连降级都失败 | 打印 `!! 写入失败，已跳过` 后**继续处理后续文件**，不中断整个容器 |
 
 ## 实际恢复成果（156GB 主备份示例）
 
