@@ -25,6 +25,22 @@ import os
 import struct
 import sys
 
+
+class Tee:
+    """同时写入多个流（控制台 + 日志文件）。"""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, data):
+        for stream in self.streams:
+            stream.write(data)
+            stream.flush()
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
+
 # ---------------------------------------------------------------- 密钥链 ---
 
 def load_metadata(backup_dir):
@@ -157,16 +173,35 @@ def decrypt_container_stream(backup_dir, container, K, out_stream):
 AB_HEADER_LEN = len(b"ANDROID BACKUP\n5\n0\nnone\n")   # 24 字节 .ab 头
 
 INVALID_CHARS = set('<>:"|?*\\\'')
+# Windows 保留设备名（含扩展名时同样非法，如 AUX.jpg）
+RESERVED_NAMES = ({"CON", "PRN", "AUX", "NUL"}
+                  | {"COM%d" % i for i in range(1, 10)}
+                  | {"LPT%d" % i for i in range(1, 10)})
 
 
 def sanitize_name(name):
-    """把 tar/zip 条目名清洗成合法的相对路径（防路径穿越、非法字符）。"""
+    """把 tar/zip 条目名清洗成合法的相对路径。
+
+    - 非法字符（Windows 禁用字符 + 控制字符）替换为 `_`，而不是丢弃，
+      否则首字符被删的名字（如 `Документ.pdf` → `.pdf`）会变成隐藏文件
+    - 去掉每段结尾的点和空格（Windows 会静默截断，导致撞名）
+    - 规避保留设备名，避免写盘 OSError
+    - 丢弃 `.`/`..` 段，防路径穿越
+    """
     name = name.replace("\\", "/")
-    name = "".join(c for c in name
-                   if (32 <= ord(c) < 127 and c not in INVALID_CHARS)
-                   or c == "/" or ord(c) > 0x2e80)
-    name = name.replace("..", "_")
-    parts = [p for p in name.split("/") if p not in ("", ".", "..")]
+    name = "".join("_" if (c in INVALID_CHARS or ord(c) < 32 or ord(c) == 127) else c
+                   for c in name)
+
+    parts = []
+    for part in name.split("/"):
+        if part in ("", ".", ".."):
+            continue
+        part = part.rstrip(". ")
+        if not part:
+            continue
+        if part.split(".")[0].upper() in RESERVED_NAMES:
+            part = "_" + part
+        parts.append(part)
     return "/".join(parts) if parts else None
 
 
@@ -200,11 +235,18 @@ def extract_tar_stream(read_exact, out_dir):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as w:
                 w.write(data)
-        except OSError:
+        except OSError as e:
+            # 名字非法 / 路径过长等 → 降级到 _flat 目录，但不静默
             alt = os.path.join(out_dir, "_flat", "%d_%s" % (n, os.path.basename(rel) or "x"))
-            os.makedirs(os.path.dirname(alt), exist_ok=True)
-            with open(alt, "wb") as w:
-                w.write(data)
+            try:
+                os.makedirs(os.path.dirname(alt), exist_ok=True)
+                with open(alt, "wb") as w:
+                    w.write(data)
+                print("  ! 降级: %s -> _flat/%s (%s)" % (rel, os.path.basename(alt), e),
+                      flush=True)
+            except OSError as e2:
+                print("  !! 写入失败，已跳过 %s (%s)" % (rel, e2), flush=True)
+                return
         n += 1
         wbytes += size
 
@@ -268,6 +310,22 @@ def parse_stream_zip(path, out_dir, scan_chunk=1 << 20):
     wbytes = 0
     fsize = os.path.getsize(path)
     with open(path, "rb") as fh:
+        def dump(dest, data_off, csize):
+            """把当前条目的数据写入 dest，返回实际写出的字节数。"""
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            fh.seek(data_off)
+            written = 0
+            remaining = csize
+            with open(dest, "wb") as w:
+                while remaining > 0:
+                    chunk = fh.read(min(scan_chunk, remaining))
+                    if not chunk:
+                        break
+                    w.write(chunk)
+                    written += len(chunk)
+                    remaining -= len(chunk)
+            return written
+
         pos = 0
         while pos < fsize:
             fh.seek(pos)
@@ -324,30 +382,18 @@ def parse_stream_zip(path, out_dir, scan_chunk=1 << 20):
                 continue
             dest = os.path.join(out_dir, rel.replace("/", os.sep))
             try:
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                fh.seek(data_off)
-                with open(dest, "wb") as w:
-                    remaining = csize
-                    while remaining > 0:
-                        c = fh.read(min(scan_chunk, remaining))
-                        if not c:
-                            break
-                        w.write(c)
-                        wbytes += len(c)
-                        remaining -= len(c)
-            except OSError:
+                wbytes += dump(dest, data_off, csize)
+            except OSError as e:
+                # 名字非法 / 路径过长等 → 降级到 _flat 目录，但不静默
                 alt = os.path.join(out_dir, "_flat", "%d_%s" % (rec, os.path.basename(rel)))
-                os.makedirs(os.path.dirname(alt), exist_ok=True)
-                fh.seek(data_off)
-                with open(alt, "wb") as w:
-                    remaining = csize
-                    while remaining > 0:
-                        c = fh.read(min(scan_chunk, remaining))
-                        if not c:
-                            break
-                        w.write(c)
-                        wbytes += len(c)
-                        remaining -= len(c)
+                try:
+                    wbytes += dump(alt, data_off, csize)
+                    print("  ! 降级: %s -> _flat/%s (%s)" % (rel, os.path.basename(alt), e),
+                          flush=True)
+                except OSError as e2:
+                    print("  !! 写入失败，已跳过 %s (%s)" % (rel, e2), flush=True)
+                    pos = data_off + csize
+                    continue
             rec += 1
             pos = data_off + csize
     return rec, wbytes
@@ -463,13 +509,15 @@ def main():
     parser = argparse.ArgumentParser(
         description="vivo 办公套件备份解密工具（AES-256-GCM，逐记录 iv）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="示例:\n  python suite_decrypt.py \"备份目录\" out_restored Wangyanke0120\n"
-               "  python suite_decrypt.py \"备份目录\" out_restored Wangyanke0120 --only pzv",
+        epilog="示例:\n  python decrypt_suite.py \"备份目录\" out_restored Wangyanke0120\n"
+               "  python decrypt_suite.py \"备份目录\" out_restored Wangyanke0120 --only pzv\n"
+               "  python decrypt_suite.py \"备份目录\" out_restored Wangyanke0120 --log suite.log",
     )
     parser.add_argument("backup_dir", help="备份目录（含 metadata、common/ 等）")
     parser.add_argument("out_dir", nargs="?", help="输出目录（默认 <backup_dir>_restored）")
     parser.add_argument("password", nargs="?", help="备份密码（创建备份时设置的密码）")
     parser.add_argument("--only", help="只解密指定容器基名（如 pzv）")
+    parser.add_argument("--log", metavar="FILE", help="同时把控制台输出写入日志文件")
     args = parser.parse_args()
 
     if not os.path.isdir(args.backup_dir):
@@ -480,7 +528,18 @@ def main():
         sys.exit(1)
     out_dir = args.out_dir or (args.backup_dir.rstrip("/\\") + "_restored")
     os.makedirs(out_dir, exist_ok=True)
-    decrypt_backup(args.backup_dir, out_dir, args.password, only=args.only)
+
+    # 控制台输出同时写入日志文件
+    log_file = None
+    if args.log:
+        log_file = open(args.log, "w", encoding="utf-8")
+        sys.stdout = Tee(sys.__stdout__, log_file)
+    try:
+        decrypt_backup(args.backup_dir, out_dir, args.password, only=args.only)
+    finally:
+        if log_file:
+            sys.stdout = sys.__stdout__
+            log_file.close()
 
 
 if __name__ == "__main__":
