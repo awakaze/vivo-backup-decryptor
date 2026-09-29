@@ -77,6 +77,55 @@ def identify_file_type(data: bytes) -> str:
     return '.bin'
 
 
+# Characters that are illegal in Windows file/directory names (plus control chars)
+INVALID_NAME_CHARS = set('<>:"/\\|?*') | {chr(c) for c in range(32)}
+
+
+def sanitize_name(name: str) -> str:
+    """
+    Replace characters that are illegal in a file name.
+
+    The LevelDB index is scanned as raw bytes, so a few entries may carry
+    control bytes (e.g. \\x1d\\x0c) picked up from block prefixes. Writing such
+    a name on Windows fails with Errno 22.
+    """
+    cleaned = ''.join('_' if c in INVALID_NAME_CHARS else c for c in name)
+    return cleaned.rstrip('. ')
+
+
+def sanitize_rel_path(rel_path: str) -> Optional[str]:
+    """
+    Clean a relative path taken from the backup index.
+
+    Returns:
+        Sanitized relative path, or None if nothing usable remains.
+    """
+    parts = []
+    for part in re.split(r'[\\/]+', rel_path):
+        if part in ('', '.', '..'):
+            continue
+        part = sanitize_name(part)
+        if part:
+            parts.append(part)
+    return os.path.join(*parts) if parts else None
+
+
+class Tee:
+    """Write to several streams at once (console + log file)."""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, data):
+        for stream in self.streams:
+            stream.write(data)
+            stream.flush()
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
+
+
 def decrypt_file(filepath: str) -> Tuple[Optional[bytes], str]:
     """
     Decrypt a single backup file.
@@ -183,6 +232,7 @@ Examples:
   python decrypt.py "HONOR 30 20260727_061218"
   python decrypt.py backup_folder output_folder
   python decrypt.py backup_folder -v
+  python decrypt.py backup_folder --log decrypt.log
         '''
     )
     parser.add_argument('backup_dir', help='Backup folder path')
@@ -190,6 +240,8 @@ Examples:
     parser.add_argument('-v', '--verbose', action='store_true', help='Verbose output')
     parser.add_argument('--keep-hash-names', action='store_true',
                        help='Keep hash filenames instead of original names')
+    parser.add_argument('--log', metavar='FILE',
+                       help='Also write console output to a log file')
 
     args = parser.parse_args()
 
@@ -199,6 +251,12 @@ Examples:
     if not os.path.isdir(backup_dir):
         print(f"Error: Backup directory not found: {backup_dir}")
         sys.exit(1)
+
+    # Mirror console output into a log file
+    log_file = None
+    if args.log:
+        log_file = open(args.log, 'w', encoding='utf-8')
+        sys.stdout = Tee(sys.__stdout__, log_file)
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -247,27 +305,41 @@ Examples:
             continue
 
         # Determine output path
+        out_path = None
         original_path = hash_to_path.get(filename)
         if original_path and not args.keep_hash_names:
-            original_name = os.path.basename(original_path)
-            rel_dir = os.path.dirname(original_path)
-
             # Remove Android storage prefix
-            if rel_dir.startswith('storage/emulated/0/'):
-                rel_dir = rel_dir[len('storage/emulated/0/'):]
+            rel_path = original_path
+            if rel_path.startswith('storage/emulated/0/'):
+                rel_path = rel_path[len('storage/emulated/0/'):]
 
-            out_subdir = os.path.join(output_dir, rel_dir)
-            os.makedirs(out_subdir, exist_ok=True)
-            out_path = os.path.join(out_subdir, original_name)
-        else:
+            rel_path = sanitize_rel_path(rel_path)
+            if rel_path:
+                out_path = os.path.join(output_dir, rel_path)
+
+        # Fall back to the hash name if there is no usable original path
+        if out_path is None:
             out_path = os.path.join(output_dir, filename + ext)
 
-        # Write decrypted file
+        # Write decrypted file (retry with hash name if the path is rejected)
         try:
+            parent = os.path.dirname(out_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             with open(out_path, 'wb') as f:
                 f.write(decrypted)
             success += 1
             print(f"  ✓ {os.path.basename(out_path)}")
+        except OSError as e:
+            out_path = os.path.join(output_dir, filename + ext)
+            try:
+                with open(out_path, 'wb') as f:
+                    f.write(decrypted)
+                success += 1
+                print(f"  ✓ {filename + ext} (原名不可用: {e})")
+            except Exception as e2:
+                failed += 1
+                print(f"  ✗ Error writing {out_path}: {e2}")
         except Exception as e:
             failed += 1
             print(f"  ✗ Error writing {out_path}: {e}")
@@ -281,6 +353,10 @@ Examples:
     if skipped > 0 and args.verbose:
         print(f"Skipped: {skipped} files (metadata/index)")
     print(f"Output:  {output_dir}")
+
+    if log_file:
+        sys.stdout = sys.__stdout__
+        log_file.close()
 
 
 if __name__ == '__main__':
