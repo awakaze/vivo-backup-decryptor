@@ -4,7 +4,7 @@
 
 ### 📥 下载地址
 
-**[👉 点此下载最新打包版 (双击即用 .exe) 👈](https://github.com/Martlnez/vivo-backup-decryptor/releases/latest)**
+**[👉 点此下载最新打包版 (双击即用 .exe) 👈](https://github.com/awakaze/vivo-backup-decryptor/releases/latest)**
 
 > **⚠️ 注意与支持**：
 > 现在 Release 里的打包版已经初步可用，但由于目前缺乏更多样本，并没有进行深度的优化测试。如果有用户不能正常解密，可以通过提交 GitHub Issue 或者联系 **B站 ID：GoogleLLC** 免费协助处理。
@@ -208,7 +208,7 @@ pattern = ([0-9a-f]{40}).{0,200}"filename":"([^"]+)"
 
 ```bash
 # 克隆仓库
-git clone https://github.com/Martlnez/vivo-backup-decryptor.git
+git clone https://github.com/awakaze/vivo-backup-decryptor.git
 cd vivo-backup-decryptor
 
 # 运行测试（如果有）
@@ -331,6 +331,6 @@ MIT License - 详见 [LICENSE](LICENSE) 文件
 
 **用 ❤️ 为数据恢复而生**
 
-[报告问题](https://github.com/Martlnez/vivo-backup-decryptor/issues) · [请求功能](https://github.com/Martlnez/vivo-backup-decryptor/issues)
+[报告问题](https://github.com/awakaze/vivo-backup-decryptor/issues) · [请求功能](https://github.com/awakaze/vivo-backup-decryptor/issues)
 
 </div>

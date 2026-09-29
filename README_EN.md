@@ -4,7 +4,7 @@
 
 ### 📥 Download
 
-**[👉 Download the latest prebuilt package (double-click .exe) 👈](https://github.com/Martlnez/vivo-backup-decryptor/releases/latest)**
+**[👉 Download the latest prebuilt package (double-click .exe) 👈](https://github.com/awakaze/vivo-backup-decryptor/releases/latest)**
 
 > **⚠️ Notes & support**:
 > The packaged build in Releases is usable, but since we still lack enough samples it has not been heavily optimized or tested. If decryption does not work for you, please open a GitHub Issue, or contact **Bilibili ID: GoogleLLC** for free help.
@@ -276,7 +276,7 @@ Contributions are welcome! Please feel free to submit issues or pull requests.
 
 ```bash
 # Clone repository
-git clone https://github.com/Martlnez/vivo-backup-decryptor.git
+git clone https://github.com/awakaze/vivo-backup-decryptor.git
 cd vivo-backup-decryptor
 
 # Run tests (if available)
@@ -414,6 +414,6 @@ This tool is for educational and personal data recovery purposes only. Users are
 
 **Made with ❤️ for data recovery**
 
-[Report Bug](https://github.com/Martlnez/vivo-backup-decryptor/issues) · [Request Feature](https://github.com/Martlnez/vivo-backup-decryptor/issues)
+[Report Bug](https://github.com/awakaze/vivo-backup-decryptor/issues) · [Request Feature](https://github.com/awakaze/vivo-backup-decryptor/issues)
 
 </div>

@@ -26,7 +26,7 @@
 
 ```bash
 # 克隆仓库
-git clone https://github.com/Martlnez/vivo-backup-decryptor.git
+git clone https://github.com/awakaze/vivo-backup-decryptor.git
 cd vivo-backup-decryptor
 
 # 按需安装依赖
@@ -360,7 +360,7 @@ python decrypt.py "备份文件夹" --keep-hash-names
 
 ## 技术支持
 
-- **GitHub Issues**: [提交问题](https://github.com/Martlnez/vivo-backup-decryptor/issues)
+- **GitHub Issues**: [提交问题](https://github.com/awakaze/vivo-backup-decryptor/issues)
 - **B站 ID**: GoogleLLC（见 [README.md](README.md) 顶部说明）
 - **原理文档**: [README.md](README.md)
 - **检查更新**: `git pull origin master`
