@@ -21,6 +21,11 @@ vivo 办公套件（vivo Suite / PC 端互传套件）备份解密工具
 import argparse
 import base64
 import json
+import io
+import shutil
+import tarfile
+import itertools
+import zlib
 import os
 import struct
 import sys
@@ -116,56 +121,85 @@ def iter_records(backup_dir, container, decrypt=None):
             若用第一条记录的 iv 去解全部记录，只有第一条正确，
             其余全部解成乱码（早期工具正是栽在这里）。
     """
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     common = os.path.join(backup_dir, "common")
     for part in list_sub_parts(backup_dir, container):
         path = os.path.join(common, part)
-        size = os.path.getsize(path)
         with open(path, "rb") as f:
-            off = 0
-            while off < size:
-                f.seek(off)
-                hdr = f.read(16)
-                if len(hdr) < 16:
-                    break
-                ln = struct.unpack(">I", hdr[:4])[0]   # 记录密文长度
-                iv = hdr[4:16]                         # 本条记录自己的 iv
-                if ln <= 0 or ln > 200_000_000:
-                    break
-                ct = f.read(ln)                        # 密文 + 16 字节标签
-                if len(ct) < ln:
-                    break
-                off += 16 + ln
-                if decrypt is None:
-                    yield iv, ct
-                else:
-                    yield decrypt(iv, ct)
+            yield from read_records(f, decrypt)
+
+
+def read_records(reader, decrypt):
+    while header := reader.read(16):
+        if len(header) < 16:
+            raise EOFError("Incomplete record header")
+        size = int.from_bytes(header[:4], "big")
+        if not 16 <= size <= 200_000_000:
+            raise ValueError(f"Invalid record size {size}")
+        iv = header[4:]
+        ciphertext = read_exact(reader, size)
+        yield (iv, ciphertext) if decrypt is None else decrypt(iv, ciphertext)
 
 
 def make_decryptor(K):
-    """返回一个按记录解密函数：输入 (iv, ct)，输出明文。
+    """逐条校验 GCM 标签，拒绝输出损坏的记录。"""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    aes = AESGCM(K)
+    return lambda iv, ct: aes.decrypt(iv, ct, None)
 
-    用 CTR 模式解密（不看末尾 16 字节标签）：
-        AES-256-GCM-CTR(K, nonce=iv, counter起点=iv||0x00000002)
-    因为备份若被中断，末尾标签校验必然失败，但 CTR 能解出已写入内容。
-    """
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    def dec(iv, ct):
-        counter = iv + b"\x00\x00\x00\x02"   # GCM 计数器从 nonce||2 开始
-        return Cipher(algorithms.AES(K), modes.CTR(counter)).decryptor().update(ct[:-16])
-    return dec
+def write_container_stream(records, out_stream):
+    """移除部分 Suite ZIP 流的分块长度头。分块与加密记录的边界相互独立。"""
+    header = bytearray()
+    framed = None
+    remaining = 0
+    count = 0
+    for count, chunk in enumerate(records, 1):
+        data = memoryview(chunk)
+        if framed is None:
+            take = min(8 - len(header), len(data))
+            header.extend(data[:take])
+            data = data[take:]
+            if len(header) < 8:
+                continue
+            framed = header[4:] == b"PK\x03\x04" and header[:4] != b"PK\x03\x04"
+            if framed:
+                remaining = struct.unpack_from(">I", header)[0]
+                if remaining < 4:
+                    raise ValueError("ZIP 首块长度异常")
+                remaining -= 4
+                out_stream.write(header[4:])
+            else:
+                out_stream.write(header)
+            header.clear()
+        if not framed:
+            out_stream.write(data)
+            continue
+
+        while data:
+            if not remaining:
+                take = min(4 - len(header), len(data))
+                header.extend(data[:take])
+                data = data[take:]
+                if len(header) < 4:
+                    break
+                remaining = struct.unpack(">I", header)[0]
+                header.clear()
+                # 长度 0 是结束标记，没有负载。
+                continue
+            take = min(remaining, len(data))
+            out_stream.write(data[:take])
+            data = data[take:]
+            remaining -= take
+    if framed is None:
+        out_stream.write(header)
+    elif framed and (header or remaining):
+        raise ValueError("ZIP 分块被截断")
+    return count
 
 
 def decrypt_container_stream(backup_dir, container, K, out_stream):
-    """把容器所有记录解密后按顺序写入 out_stream（流式，避免超大内存/临时文件）。"""
-    dec = make_decryptor(K)
-    n = 0
-    for chunk in iter_records(backup_dir, container, decrypt=dec):
-        out_stream.write(chunk)
-        n += 1
-    return n
+    records = iter_records(backup_dir, container, decrypt=make_decryptor(K))
+    return write_container_stream(records, out_stream)
 
 
 # ---------------------------------------------------------------- tar 解析 ---
@@ -205,264 +239,233 @@ def sanitize_name(name):
     return "/".join(parts) if parts else None
 
 
-def tar_checksum_ok(hdr):
-    """校验 ustar tar 头部 checksum 字段（hdr[148:156]）。"""
-    if len(hdr) < 512:
-        return False
-    try:
-        stored = int(hdr[148:156].split(b"\x00")[0].strip() or b"0", 8)
-    except ValueError:
-        return False
-    total = sum(hdr[:148]) + sum(b" " * 8) + sum(hdr[156:])
-    return stored == total
-
-
-def extract_tar_stream(read_exact, out_dir):
-    """
-    从字节流（read_exact 函数）解析 ustar tar 并提取文件。
-
-    容器 pzv/kbv/qbv 是 Android Backup (.ab) 格式：
-        "ANDROID BACKUP\\n5\\n0\\nnone\\n" + ustar tar 流
-    tar 条目名 = 手机内真实路径（apps/<包名>/...）。
-    """
-    n = 0
-    wbytes = 0
-
-    def put(rel, size, data):
-        nonlocal n, wbytes
-        dest = os.path.join(out_dir, rel.replace("/", os.sep))
-        try:
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "wb") as w:
-                w.write(data)
-        except OSError as e:
-            # 名字非法 / 路径过长等 → 降级到 _flat 目录，但不静默
-            alt = os.path.join(out_dir, "_flat", "%d_%s" % (n, os.path.basename(rel) or "x"))
-            try:
-                os.makedirs(os.path.dirname(alt), exist_ok=True)
-                with open(alt, "wb") as w:
-                    w.write(data)
-                print("  ! 降级: %s -> _flat/%s (%s)" % (rel, os.path.basename(alt), e),
-                      flush=True)
-            except OSError as e2:
-                print("  !! 写入失败，已跳过 %s (%s)" % (rel, e2), flush=True)
-                return
+def output_path(root, name, seen):
+    rel = sanitize_name(name)
+    if not rel:
+        raise ValueError("Empty output path")
+    path = os.path.join(root, *rel.split("/"))
+    base, ext = os.path.splitext(path)
+    n = 1
+    while os.path.normcase(path) in seen:
         n += 1
-        wbytes += size
+        path = f"{base}__{n}{ext}"
+    seen.add(os.path.normcase(path))
+    if os.name == "nt" and not path.startswith("\\\\?\\"):
+        path = "\\\\?\\" + os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
 
-    read_exact(AB_HEADER_LEN)   # 跳过 Android Backup 头
-    while True:
-        hdr = read_exact(512)
-        if len(hdr) < 512:
-            break
-        if hdr == b"\x00" * 512:
-            if read_exact(512) == b"\x00" * 512:
-                break                       # 两个零块 = tar 结束标记
-            continue
-        if not tar_checksum_ok(hdr):        # 非法头（如数据流里误判）→ 停止
-            break
-        name = hdr[0:100].split(b"\x00")[0].decode("utf-8", "replace")
-        prefix = hdr[345:500].split(b"\x00")[0].decode("utf-8", "replace")
-        if prefix:
-            name = prefix + "/" + name
-        try:
-            size = int(hdr[124:136].split(b"\x00")[0].strip() or b"0", 8)
-        except ValueError:
-            break
-        typef = chr(hdr[156]) if hdr[156] else "0"
-        rel = sanitize_name(name)
-        if typef == "0" and rel:
-            data = read_exact(size)
-            if len(data) < size:
-                break
-            put(rel, size, data)
-            read_exact((512 - size % 512) % 512)   # 跳过 512 对齐填充
-        else:
-            read_exact(((size + 511) // 512) * 512)  # 目录/符号链接/扩展头
-    return n, wbytes
+
+class RecordReader(io.RawIOBase):
+    """按顺序消费记录，跨记录读取时只保留当前记录的剩余部分。"""
+    def __init__(self, records):
+        self.records = iter(records)
+        self.pending = memoryview(b"")
+        self.count = 0
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        while not self.pending:
+            chunk = next(self.records, None)
+            if chunk is None:
+                return 0
+            self.count += 1
+            self.pending = memoryview(chunk)
+        n = min(len(buffer), len(self.pending))
+        buffer[:n] = self.pending[:n]
+        self.pending = self.pending[n:]
+        return n
+
+
+def extract_tar_stream(reader, out_dir):
+    if reader.read(AB_HEADER_LEN) != b"ANDROID BACKUP\n5\n0\nnone\n":
+        raise ValueError("Unsupported Android Backup header")
+    seen = set()
+    total = 0
+    with tarfile.open(fileobj=reader, mode="r|", bufsize=256 * 1024) as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            dest = output_path(out_dir, member.name, seen)
+            with archive.extractfile(member) as source, open(dest, "wb") as target:
+                shutil.copyfileobj(source, target, 1024 * 1024)
+                if target.tell() != member.size:
+                    raise ValueError("Incomplete tar member")
+            total += member.size
+        # 读完尾部记录以校验最后一条 GCM 标签。
+        while tail := archive.fileobj.read(1024 * 1024):
+            if tail.strip(b"\x00"):
+                raise ValueError(f"Unexpected tar trailer at {archive.offset}: {tail[:8].hex()}")
+    return len(seen), total
 
 
 # ---------------------------------------------------------------- ZIP 解析 ---
 
-def valid_entry_name(name_b):
-    """过滤假阳性 PK 头：真实条目名是合法 UTF-8 路径（含 '/' 或 '.'）。"""
-    try:
-        s = name_b.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    if not s:
-        return False
-    if any(ord(c) < 32 for c in s):
-        return False
-    return "/" in s or "." in s
+def read_exact(reader, size):
+    data = reader.read(size)
+    if len(data) != size:
+        raise EOFError(f"Missing {size - len(data)} bytes")
+    return data
+
+
+def extract_zip_stream(reader, out_dir, chunk_size=1 << 20):
+    """逐条解析本地头。容器可缺少中央目录，或在中央目录之后继续写入。"""
+    seen = set()
+    total = 0
+    while True:
+        signature = reader.read(4)
+        if not signature:
+            return len(seen), total
+        if signature == b"PK\x01\x02":
+            central = read_exact(reader, 42)
+            read_exact(reader, sum(struct.unpack_from("<HHH", central, 24)))
+            continue
+        if signature == b"PK\x05\x06":
+            end = read_exact(reader, 18)
+            read_exact(reader, int.from_bytes(end[-2:], "little"))
+            continue
+        if signature != b"PK\x03\x04":
+            raise ValueError(f"Invalid ZIP header {signature.hex()} after {len(seen)} files")
+        hdr = read_exact(reader, 26)
+        flags, method, _, crc, size, raw, n, e = struct.unpack_from("<HHIIIIHH", hdr, 2)
+        name = read_exact(reader, n).decode("utf-8", "replace")
+        extra = read_exact(reader, e)
+        if size == 0xffffffff or raw == 0xffffffff:
+            import zipfile
+            info = zipfile.ZipInfo(name)
+            info.extra, info.compress_size, info.file_size = extra, size, raw
+            info._decodeExtra()
+            size, raw = info.compress_size, info.file_size
+        descriptor = flags & 8
+        if method not in (0, 8) or flags & 1 or (descriptor and method == 0 and not size):
+            raise ValueError(f"Unsupported ZIP flags={flags}, method={method}")
+        dest = os.devnull if name.endswith("/") else output_path(out_dir, name, seen)
+        checksum = written = consumed = 0
+        with open(dest, "wb") as target:
+            def put(data):
+                nonlocal checksum, written
+                target.write(data)
+                written += len(data)
+                checksum = zlib.crc32(data, checksum)
+
+            if method == 0:
+                while consumed < size:
+                    block = read_exact(reader, min(size - consumed, chunk_size))
+                    put(block)
+                    consumed += len(block)
+            else:
+                decoder = zlib.decompressobj(-15)
+                while not decoder.eof:
+                    block = reader.peek(1)[:chunk_size]
+                    if not block:
+                        raise EOFError("Truncated deflate stream")
+                    put(decoder.decompress(block, chunk_size))
+                    used = len(block) - len(decoder.unused_data or decoder.unconsumed_tail)
+                    read_exact(reader, used)
+                    consumed += used
+            if descriptor:
+                first = read_exact(reader, 4)
+                if first == b"PK\x07\x08":
+                    first = read_exact(reader, 4)
+                crc, size, raw = struct.unpack("<III", first + read_exact(reader, 8))
+            if consumed != size or written != raw or ((crc or descriptor) and checksum != crc):
+                raise ValueError(f"ZIP size or CRC mismatch at entry {len(seen)}")
+            total += written
 
 
 def parse_stream_zip(path, out_dir, scan_chunk=1 << 20):
-    """
-    解析"流式 ZIP"并提取文件。
+    with open(path, "rb", buffering=65536) as reader:
+        return extract_zip_stream(reader, out_dir, scan_chunk)
 
-    解密后的容器（abv/prv/usv/...）是连续拼接的 PK\\x03\\x04 局部文件头，
-    **没有中央目录 / EOCD**，普通 unzip 会报"不是 zip"。
-    用绝对游标（seek/read）定位，支持数 GB 单条目，多条目流式写盘。
-    """
-    import re as _re
-    rec = 0
-    wbytes = 0
-    fsize = os.path.getsize(path)
-    with open(path, "rb") as fh:
-        def dump(dest, data_off, csize):
-            """把当前条目的数据写入 dest，返回实际写出的字节数。"""
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            fh.seek(data_off)
-            written = 0
-            remaining = csize
-            with open(dest, "wb") as w:
-                while remaining > 0:
-                    chunk = fh.read(min(scan_chunk, remaining))
-                    if not chunk:
-                        break
-                    w.write(chunk)
-                    written += len(chunk)
-                    remaining -= len(chunk)
-            return written
 
+def save_payload(data, folder, name):
+    """保留非归档数据；仅在长度序列完整时去掉分块头。"""
+    if data.startswith(b"\0"):
         pos = 0
-        while pos < fsize:
-            fh.seek(pos)
-            probe = fh.read(16 * 1024 * 1024)
-            if not probe:
+        payload = bytearray()
+        while pos + 4 <= len(data):
+            size = struct.unpack_from(">I", data, pos)[0]
+            pos += 4
+            if pos + size > len(data):
                 break
-            idx = probe.find(b"PK\x03\x04")
-            if idx == -1:
-                pos += max(1, len(probe))
-                continue
-            hdr_off = pos + idx
-            fh.seek(hdr_off)
-            hdr = fh.read(30)
-            if len(hdr) < 30:
-                break
-            flags = struct.unpack_from("<H", hdr, 6)[0]
-            csize = struct.unpack_from("<I", hdr, 18)[0]
-            nlen, elen = struct.unpack_from("<HH", hdr, 26)
-            if not (1 <= nlen <= 8192 and elen <= 8192):
-                pos = hdr_off + 1
-                continue
-            ne = fh.read(nlen + elen)
-            if len(ne) < nlen + elen:
-                break
-            name_b = ne[:nlen]
-            if not valid_entry_name(name_b):
-                pos = hdr_off + 1
-                continue
-            name = name_b.decode("utf-8", "replace")
-            data_off = hdr_off + 30 + nlen + elen
-            has_descr = bool(flags & 0x08)
-            if has_descr or csize == 0:
-                sp = data_off
-                nxt = -1
-                while sp < fsize:
-                    fh.seek(sp)
-                    blk = fh.read(scan_chunk)
-                    if not blk:
-                        break
-                    j = blk.find(b"PK\x03\x04")
-                    if j != -1:
-                        nxt = sp + j
-                        break
-                    sp += len(blk)
-                if nxt == -1:
-                    nxt = fsize
-                csize = nxt - data_off
-                if has_descr and csize >= 16:
-                    csize -= 16
-            csize = min(csize, fsize - data_off)
-            rel = sanitize_name(name)
-            if not rel:
-                pos = hdr_off + 1
-                continue
-            dest = os.path.join(out_dir, rel.replace("/", os.sep))
-            try:
-                wbytes += dump(dest, data_off, csize)
-            except OSError as e:
-                # 名字非法 / 路径过长等 → 降级到 _flat 目录，但不静默
-                alt = os.path.join(out_dir, "_flat", "%d_%s" % (rec, os.path.basename(rel)))
-                try:
-                    wbytes += dump(alt, data_off, csize)
-                    print("  ! 降级: %s -> _flat/%s (%s)" % (rel, os.path.basename(alt), e),
-                          flush=True)
-                except OSError as e2:
-                    print("  !! 写入失败，已跳过 %s (%s)" % (rel, e2), flush=True)
-                    pos = data_off + csize
-                    continue
-            rec += 1
-            pos = data_off + csize
-    return rec, wbytes
-
-
-# ---------------------------------------------------------------- 主流程 ---
-
-def detect_container_type(path):
-    """根据解密后流开头判断容器类型：'tar'（.ab）或 'zip'（流式 ZIP）。"""
-    with open(path, "rb") as f:
-        head = f.read(32)
-    if head.startswith(b"ANDROID BACKUP"):
-        return "tar"
-    return "zip"
+            payload.extend(data[pos:pos + size])
+            pos += size
+        else:
+            if pos == len(data):
+                data = bytes(payload)
+    if not data:
+        return 0, 0
+    ext = next((suffix for prefix, suffix in (
+        (b"<?xml", ".xml"), (b"BEGIN:VCARD", ".vcf"), (b"\x89PNG", ".png"),
+        (b"SQLite format", ".sqlite"), (b"\xac\xed", ".ser"),
+    ) if data.startswith(prefix)), ".bin")
+    if data.startswith((b"{", b"[")):
+        try:
+            json.loads(data)
+            ext = ".json"
+        except (UnicodeError, ValueError):
+            ext = ".txt"
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name + ext), "wb") as target:
+        target.write(data)
+    return 1, len(data)
 
 
 def decrypt_container(backup_dir, container, K, out_dir):
-    """
-    解密一个容器并提取文件。
-
-    流程:
-      1. 逐记录解密（各用各的 iv）写入临时流
-      2. 检测类型（tar / zip）
-      3. 提取文件到 out_dir/<container>/
-    """
     import tempfile
-
     sub = os.path.join(out_dir, container)
     os.makedirs(sub, exist_ok=True)
-
-    tmp_fd, tmp_path = tempfile.mkstemp(prefix="_" + container, suffix=".redo", dir=out_dir)
-    try:
-        with os.fdopen(tmp_fd, "wb") as tmp:
-            nrec = decrypt_container_stream(backup_dir, container, K, tmp)
-        kind = detect_container_type(tmp_path)
-        if kind == "tar":
-            # 流式 tar：直接边解密边解析（大容器不落中间文件）
-            if os.path.getsize(tmp_path) > 4 * 1024**3:
-                os.remove(tmp_path)
-                n, w = _stream_tar_from_records(backup_dir, container, K, sub)
-                return n, w, nrec, kind
-            with open(tmp_path, "rb") as f:
-                def re(nb):
-                    return f.read(nb)
-                n, w = extract_tar_stream(re, sub)
+    records = iter_records(backup_dir, container, make_decryptor(K))
+    prefix = []
+    head = b""
+    for chunk in records:
+        prefix.append(chunk)
+        head += chunk[:16 - len(head)]
+        if len(head) >= 16:
+            break
+    if not head:
+        return 0, 0, len(prefix), "empty"
+    records = itertools.chain(prefix, records)
+    if head[4:8] == b"PK\x03\x04":
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, "stream")
+            with open(path, "wb") as tmp:
+                nrec = write_container_stream(records, tmp)
+            n, w = parse_stream_zip(path, sub)
+            return n, w, nrec, "zip"
+    raw = RecordReader(records)
+    with io.BufferedReader(raw, 256 * 1024) as reader:
+        if head.startswith(b"ANDROID BACKUP"):
+            kind = "tar"
+            n, w = extract_tar_stream(reader, sub)
+        elif head.startswith(b"PK\x03\x04"):
+            kind = "zip"
+            n, w = extract_zip_stream(reader, sub)
         else:
-            n, w = parse_stream_zip(tmp_path, sub)
-        return n, w, nrec, kind
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            kind = "raw"
+            n, w = save_payload(reader.read(), sub, container)
+    return n, w, raw.count, kind
 
 
-def _stream_tar_from_records(backup_dir, container, K, out_dir):
-    """超大 tar 容器：逐记录解密直接喂给 tar 解析器，不写中间临时文件。"""
+def decrypt_auxiliary(backup_dir, out_dir, K):
+    from pathlib import Path
     dec = make_decryptor(K)
-    buf = b""
-
-    def read_exact(nb):
-        nonlocal buf
-        while len(buf) < nb:
-            try:
-                buf += dec(*next(iter_records(backup_dir, container)))
-            except StopIteration:
-                break
-        out, buf = buf[:nb], buf[nb:]
-        return out
-
-    return extract_tar_stream(read_exact, out_dir)
+    count = total = 0
+    base = Path(backup_dir)
+    files = [(base / name, Path("index")) for name in ("manifest", "business_info")]
+    for folder in ("app", "settings", "personal", "special"):
+        files.extend((p, p.parent.relative_to(base)) for p in (base / folder).rglob("*"))
+    for path, folder in files:
+        if not path.is_file() or not path.stat().st_size or path.name == ".nomedia":
+            continue
+        with path.open("rb") as reader:
+            data = b"".join(read_records(reader, dec))
+        n, w = save_payload(data, Path(out_dir) / "_aux" / folder, path.name)
+        count += n
+        total += w
+    return count, total
 
 
 def list_containers(backup_dir):
@@ -484,25 +487,33 @@ def decrypt_backup(backup_dir, out_dir, password, only=None):
     """
     metadata = load_metadata(backup_dir)
     K = derive_keys(password, metadata)
-    print("密钥派生成功: K = %s" % K.hex(), flush=True)
+    print("密码验证成功", flush=True)
 
     containers = list_containers(backup_dir)
     if only:
         containers = [c for c in containers if c == only]
 
+    failures = []
     grand_n = grand_b = 0
     for c in containers:
         print(f"\n=== 容器 {c} ===", flush=True)
         try:
             n, w, nrec, kind = decrypt_container(backup_dir, c, K, out_dir)
         except Exception as e:
-            print(f"  !! 失败: {e}", flush=True)
+            failures.append(c)
+            print(f"  !! 失败: {e!r}", flush=True)
             continue
         print(f"  {kind}: {nrec} 条记录 -> {n} 个文件 / {w/1e6:.1f} MB", flush=True)
         grand_n += n
         grand_b += w
+    if not only:
+        n, w = decrypt_auxiliary(backup_dir, out_dir, K)
+        grand_n += n
+        grand_b += w
     print(f"\n总计: {grand_n} 个文件 / {grand_b/1e6:.1f} MB")
     print(f"输出目录: {os.path.abspath(out_dir)}")
+    if failures:
+        raise RuntimeError("未完整解密的容器: " + ", ".join(failures))
 
 
 def main():
