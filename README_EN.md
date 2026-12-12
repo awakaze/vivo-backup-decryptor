@@ -340,10 +340,10 @@ whole block yields valid output only for record 0 — everything after is garbag
 ```
 per record:
   nonce = record[4:16]
-  plaintext = AES-256-GCM-CTR(K, nonce=iv, counter=iv||0x00000002, data=ct minus trailing 16-byte tag)
+  plaintext = AES-256-GCM-decrypt(K, nonce, ciphertext + 16-byte tag)
 ```
 
-CTR mode (ignoring the tag) makes decryption resilient to interrupted backups.
+A truncated record or failed authentication stops extraction of the affected container.
 
 ## Decrypted container types
 
@@ -354,12 +354,14 @@ CTR mode (ignoring the tag) makes decryption resilient to interrupted backups.
 
 - **tar (.ab):** `"ANDROID BACKUP\n5\n0\nnone\n"` + ustar tar. Entries named `apps/<pkg>/...`.
   Parse: validate checksum, skip 512-padding after file data.
-- **Streaming ZIP:** concatenated `PK\x03\x04` local headers, no central directory.
-  Parse: absolute cursor, filename validity filter to drop false-positive PK.
+- **Streaming ZIP** entries can appear with or without a central directory. Some streams use a four-byte big-endian length before each block. The extractor strips these lengths before processing stored and Deflate entries, then verifies sizes and available CRC32 values.
+- Full restores save auxiliary data and backup manifests under `_aux/`.
+
+If an older build produced unplayable M4A files, extract them again from the original backup into an empty directory using the updated [web.exe](web.exe) or Python script.
 
 tar containers larger than 4GB are parsed while decrypting, without a temporary file.
 
-## Filename handling and write fallback
+## Filename handling and write errors
 
 Entry names come from real on-device paths and can violate Windows naming rules.
 The rules applied:
@@ -370,8 +372,8 @@ The rules applied:
 | Trailing dots/spaces per segment | stripped (Windows silently truncates them, causing name collisions) |
 | `CON / PRN / AUX / NUL / COM1-9 / LPT1-9` | prefixed with `_` |
 | Other Unicode (CJK, accented Latin, Cyrillic, …) | kept as-is |
-| Path still unwritable (e.g. >260 chars) | dumped to `<out>/<container>/_flat/<n>_<name>` with a `! 降级:` line |
-| Fallback also fails | prints `!! 写入失败，已跳过` and **keeps processing the rest**, instead of aborting the whole container |
+| Duplicate sanitized names within a container | append `__2`, `__3`, etc. |
+| Unwritable output path | report the affected container as failed and continue with other containers |
 
 ## Example recovery (156GB backup)
 

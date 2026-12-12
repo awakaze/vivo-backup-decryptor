@@ -108,6 +108,14 @@ def _decrypt_suite(backup_dir, output_dir, password):
             continue
         success += n
         results.append({'container': c, 'kind': kind, 'records': nrec, 'files': n, 'size': w})
+    try:
+        n, w = decrypt_suite.decrypt_auxiliary(backup_dir, output_dir, K)
+        if n:
+            success += n
+            results.append({'container': '_aux', 'kind': 'raw', 'records': n, 'files': n, 'size': w})
+    except Exception as e:
+        failed += 1
+        warnings.append('辅助文件解密失败: %r' % e)
     return results, {'success': success, 'failed': failed, 'total': success,
                      'containers': len(results), 'warnings': warnings[:100]}
 
