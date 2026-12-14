@@ -66,7 +66,14 @@
                             <input type="password" id="passwordInput" class="option-input"
                                    placeholder="办公套件备份需要（创建时设置的密码）">
                         </div>
-                        <p class="option-hint" id="passwordHint">办公套件（AES-GCM）备份需要填写创建备份时设置的密码；互传（XOR）无需密码。</p>
+                        <div class="option-row">
+                            <label class="option-label" for="salvageCheck">抢救模式</label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 0.9rem; color: rgba(255, 255, 255, 0.85);">
+                                <input type="checkbox" id="salvageCheck">
+                                备份中断/损坏时尽量抢救已写入的内容
+                            </label>
+                        </div>
+                        <p class="option-hint" id="passwordHint">办公套件（AES-GCM）备份需要填写创建备份时设置的密码；互传（XOR）无需密码。抢救模式会跳过 GCM 校验，输出可能包含乱码。</p>
                     </div>
 
                     <!-- 开始解密按钮 -->

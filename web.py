@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import decrypt
 import decrypt_suite
+from cryptography.exceptions import InvalidTag
 
 if getattr(sys, 'frozen', False):
     base_dir = sys._MEIPASS
@@ -90,34 +91,40 @@ def _decrypt_phoneclone(backup_dir, output_dir):
     return results, {'success': success, 'failed': failed, 'total': success + failed,
                      'index_entries': len(hash_to_path), 'warnings': warnings[:100]}
 
-def _decrypt_suite(backup_dir, output_dir, password):
+def _decrypt_suite(backup_dir, output_dir, password, salvage=False):
     if not password:
         raise ValueError('办公套件备份需要密码')
     metadata = decrypt_suite.load_metadata(backup_dir)
-    K = decrypt_suite.derive_keys(password, metadata)
+    try:
+        K = decrypt_suite.derive_keys(password, metadata)
+    except InvalidTag:
+        raise ValueError('密码错误：无法解开备份内容密钥')
     results = []
     warnings = []
-    success = failed = 0
+    ok = failed = files = 0
     for c in decrypt_suite.list_containers(backup_dir):
         # 单个容器失败不影响其余容器
         try:
-            n, w, nrec, kind = decrypt_suite.decrypt_container(backup_dir, c, K, output_dir)
+            n, w, nrec, kind = decrypt_suite.decrypt_container(
+                backup_dir, c, K, output_dir, salvage)
         except Exception as e:
             failed += 1
-            warnings.append('容器 %s 解密失败: %s' % (c, e))
+            warnings.append('容器 %s 解密失败: %s' % (c, decrypt_suite.describe_error(e)))
             continue
-        success += n
+        ok += 1
+        files += n
         results.append({'container': c, 'kind': kind, 'records': nrec, 'files': n, 'size': w})
     try:
-        n, w = decrypt_suite.decrypt_auxiliary(backup_dir, output_dir, K)
+        n, w = decrypt_suite.decrypt_auxiliary(backup_dir, output_dir, K, salvage)
         if n:
-            success += n
+            ok += 1
+            files += n
             results.append({'container': '_aux', 'kind': 'raw', 'records': n, 'files': n, 'size': w})
     except Exception as e:
         failed += 1
-        warnings.append('辅助文件解密失败: %r' % e)
-    return results, {'success': success, 'failed': failed, 'total': success,
-                     'containers': len(results), 'warnings': warnings[:100]}
+        warnings.append('辅助文件解密失败: %s' % decrypt_suite.describe_error(e))
+    return results, {'success': ok, 'failed': failed, 'total': ok + failed,
+                     'files': files, 'containers': len(results), 'warnings': warnings[:100]}
 
 @app.route('/')
 def index():
@@ -140,6 +147,7 @@ def decrypt_backup():
     backup_dir = request.form.get('path', '').strip()
     fmt = request.form.get('format', 'auto')
     password = request.form.get('password', '')
+    salvage = request.form.get('salvage') in ('1', 'true', 'on')
 
     if not backup_dir or not os.path.exists(backup_dir):
         return jsonify({'error': '未选择有效的备份文件夹路径'}), 400
@@ -158,7 +166,7 @@ def decrypt_backup():
             results, stats = _decrypt_phoneclone(backup_dir, output_dir)
             meta = decrypt.parse_backup_metadata(backup_dir)
         else:
-            results, stats = _decrypt_suite(backup_dir, output_dir, password)
+            results, stats = _decrypt_suite(backup_dir, output_dir, password, salvage)
             meta = decrypt_suite.load_metadata(backup_dir)
 
         return jsonify({
@@ -177,7 +185,7 @@ def decrypt_backup():
 
 @app.route('/api/info')
 def info():
-    return jsonify({'name': 'vivo Backup Decryptor (本地版)', 'version': '2.1'})
+    return jsonify({'name': 'vivo Backup Decryptor (本地版)', 'version': '2.2'})
 
 def open_browser():
     webbrowser.open_new('http://127.0.0.1:5000/')

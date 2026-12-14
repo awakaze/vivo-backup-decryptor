@@ -6,6 +6,7 @@ const btnSelectFolder = document.getElementById('btnSelectFolder');
 const decryptBtn = document.getElementById('decryptBtn');
 const passwordInput = document.getElementById('passwordInput'); // 如果你的 HTML 没这个 ID 请确保它存在
 const formatSelect = document.getElementById('formatSelect');   // 如果你的 HTML 没这个 ID 请确保它存在
+const salvageCheck = document.getElementById('salvageCheck');
 
 const uploadSection = document.getElementById('uploadSection');
 const progressSection = document.getElementById('progressSection');
@@ -64,6 +65,7 @@ async function startDecryption() {
     formData.append('path', backupPath);
     formData.append('format', formatSelect ? formatSelect.value : 'auto');
     formData.append('password', passwordInput ? passwordInput.value : '');
+    formData.append('salvage', salvageCheck && salvageCheck.checked ? '1' : '0');
 
     try {
         updateProgress(50, '正在本地极速解密中，请稍候...');
@@ -75,7 +77,13 @@ async function startDecryption() {
         });
 
         if (!response.ok) {
-            throw new Error(`服务器错误: ${response.status}`);
+            // 后端已经把失败原因放在 error 字段，别再吞掉只显示状态码
+            let message = `服务器错误: ${response.status}`;
+            try {
+                const body = await response.json();
+                if (body && body.error) message = body.error;
+            } catch (_) { /* 响应不是 JSON 时保留状态码 */ }
+            throw new Error(message);
         }
 
         const result = await response.json();
@@ -137,6 +145,7 @@ function showResults(result) {
         if (meta.d7) backupInfo.innerHTML += `<p><strong>设备型号(Suite):</strong> ${meta.d7}</p>`;
         if (result.stats.index_entries !== undefined) backupInfo.innerHTML += `<p><strong>索引条目:</strong> ${result.stats.index_entries}</p>`;
         if (result.stats.containers !== undefined) backupInfo.innerHTML += `<p><strong>容器数量:</strong> ${result.stats.containers}</p>`;
+        if (result.stats.files !== undefined) backupInfo.innerHTML += `<p><strong>文件数:</strong> ${result.stats.files}</p>`;
     }
 
     // 显示提示：回退命名 / 降级存放 / 容器失败
