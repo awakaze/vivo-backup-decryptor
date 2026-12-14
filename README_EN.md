@@ -344,6 +344,7 @@ per record:
 ```
 
 A truncated record or failed authentication stops extraction of the affected container.
+Pass `--salvage` to skip tag verification and recover what an interrupted backup already wrote (output may contain garbage).
 
 ## Decrypted container types
 
@@ -359,7 +360,7 @@ A truncated record or failed authentication stops extraction of the affected con
 
 If an older build produced unplayable M4A files, extract them again from the original backup into an empty directory using the updated [web.exe](web.exe) or Python script.
 
-tar containers larger than 4GB are parsed while decrypting, without a temporary file.
+tar and streaming-ZIP containers are parsed while decrypting, without a temporary file.
 
 ## Filename handling and write errors
 
